@@ -226,11 +226,14 @@ class App(tk.Tk):
             bg=theme.BG, fg=theme.MUTED, font=(self._family, 9),
         ).pack(anchor="w", pady=(self.px(4), 0))
 
-        # 标题右边：两份说明的入口（用浏览器打开 docs 里的 html）
+        # 标题右边：说明文档 + 关于/捐赠（后两个用浏览器打开 docs 里的 html）
         links = tk.Frame(bar, bg=theme.BG)
         links.grid(row=0, column=1, sticky="e", padx=(0, self.px(16)))
         self._doc_link(links, "流程说明", "流程说明.html")
         self._doc_link(links, "使用说明", "使用说明.html")
+        self._text_link(
+            links, "关于 · 捐赠", self._show_about, color=theme.AMBER,
+        )
 
         self.status_chip = tk.Label(
             bar, text="●  等待首次扫描", bg=theme.SURFACE_2, fg=theme.MUTED,
@@ -239,15 +242,38 @@ class App(tk.Tk):
         self.status_chip.grid(row=0, column=2, sticky="e")
 
     def _doc_link(self, parent: tk.Misc, text: str, filename: str) -> None:
-        """表头右边的一枚文字链：鼠标移上去变亮，点一下打开对应说明。"""
+        """表头右边的一枚文字链：点一下用浏览器打开 docs 里对应的说明。"""
+        self._text_link(parent, text, lambda: self._open_doc(filename))
+
+    def _text_link(
+        self, parent: tk.Misc, text: str, command, color: str = theme.BLUE,
+        bg: str = theme.BG, side: str = "left",
+    ) -> tk.Label:
+        """一枚文字链：鼠标移上去变亮，点一下执行 command。"""
         label = tk.Label(
-            parent, text=text, bg=theme.BG, fg=theme.BLUE,
+            parent, text=text, bg=bg, fg=color,
             font=(self._family, 9), cursor="hand2",
         )
-        label.pack(side="left", padx=(self.px(14), 0))
-        label.bind("<Button-1>", lambda _e, f=filename: self._open_doc(f))
+        label.pack(side=side, padx=(self.px(14), 0))
+        label.bind("<Button-1>", lambda _e: command())
         label.bind("<Enter>", lambda _e, w=label: w.configure(fg=theme.TEXT))
-        label.bind("<Leave>", lambda _e, w=label: w.configure(fg=theme.BLUE))
+        label.bind(
+            "<Leave>", lambda _e, w=label, c=color: w.configure(fg=c),
+        )
+        return label
+
+    def _show_about(self) -> None:
+        """作者署名、开源与免责声明、捐赠收款码。已经开着就抬到前面。"""
+        if getattr(self, "_about", None) is not None:
+            try:
+                if self._about.winfo_exists():
+                    self._about.deiconify()
+                    self._about.lift()
+                    self._about.focus_set()
+                    return
+            except tk.TclError:
+                pass
+        self._about = AboutDialog(self)
 
     def _open_doc(self, filename: str) -> None:
         """用系统默认程序打开 docs 下的说明（.html 就是浏览器）。"""
@@ -745,12 +771,27 @@ class App(tk.Tk):
             wrap="word", state="disabled", cursor="arrow",
         )
         self.log_text.grid(row=1, column=0, sticky="ew",
-                           pady=(0, self.px(12)))
+                           pady=(0, self.px(4)))
         for tag, color in (
             ("info", theme.MUTED), ("on", theme.GREEN),
             ("off", theme.AMBER), ("error", theme.RED),
         ):
             self.log_text.tag_configure(tag, foreground=color)
+
+        # 卡片脚：一行常驻的署名 + 免责提示，右边挂着捐赠入口
+        footer = tk.Frame(card, bg=theme.SURFACE)
+        footer.grid(row=2, column=0, sticky="ew", padx=self.px(16),
+                    pady=(0, self.px(10)))
+        tk.Label(
+            footer,
+            text="作者 Mad · 免费开源 · 本程序按「现状」提供，"
+                 "造成任何损失概不负责",
+            bg=theme.SURFACE, fg=theme.DIM, font=(self._family, 8), anchor="w",
+        ).pack(side="left")
+        self._text_link(
+            footer, "关于 · 捐赠", self._show_about,
+            color=theme.AMBER, bg=theme.SURFACE, side="right",
+        )
 
     # ------------------------------------------------------------------ 刷新
 
@@ -2168,6 +2209,157 @@ class CandidateDialog(tk.Toplevel):
         if name:
             self.app.apply_target_name(name)
             self.destroy()
+
+
+class AboutDialog(tk.Toplevel):
+    """作者署名、免费开源与免责声明、两枚捐赠收款码。
+
+    内容全是本地静态文字和 assets 里的两张 PNG。程序本身不联网（截图、识别、
+    按键都在本机完成），所以这里能放心写「不收集、不上传任何数据」。
+    """
+
+    AUTHOR = "Mad"
+    TAGLINE = (
+        "免费开源 · 全程离线运行：只在本机读进程列表和游戏画面，不联网、不上传任何数据"
+    )
+    DISCLAIMER = (
+        "本程序免费开源，仅供学习交流与个人自用。软件按「现状」提供，作者不作任何形式的"
+        "担保，也不对使用结果作出承诺。因使用本程序造成的任何直接或间接损失"
+        "（如账号封禁、装备或金币损失、进度回退、设备异常），作者概不负责。"
+        "是否使用、如何使用，请自行判断并承担风险。"
+    )
+    DONATE = (
+        "开发不易，一条流程要对着游戏画面反复调试几十遍才能跑顺。如果它确实帮你省下了"
+        "时间，欢迎扫码请作者喝杯咖啡，金额随意，心意最重。"
+    )
+    CUSTOM = "有定制需求（改流程、加功能、适配新版本），欢迎在群里私聊 Mad。"
+    CODES = (("微信支付", "qr_wechat.png"), ("支付宝", "qr_alipay.png"))
+
+    def __init__(self, app: "App") -> None:
+        super().__init__(app)
+        self.app = app
+        self._family = app._family
+        self._images: list[tk.PhotoImage] = []
+        px = app.px
+
+        self.title(f"关于 {APP_NAME}")
+        self.configure(bg=theme.BG)
+        self.resizable(False, False)
+        width = px(700)
+        self.transient(app)
+        self.grab_set()
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self.columnconfigure(0, weight=1)
+
+        # 卡片里的文字最大宽度：去掉外层 24 和内层 16 的边距
+        wrap = width - 2 * px(24) - 2 * px(16) - px(4)
+
+        # 1. 名称 + 作者
+        head = tk.Frame(self, bg=theme.BG)
+        head.grid(row=0, column=0, sticky="ew", padx=px(24),
+                  pady=(px(18), px(2)))
+        tk.Label(
+            head, text=f"{APP_NAME}  v{__version__}", bg=theme.BG,
+            fg=theme.TEXT, font=(self._family, 14, "bold"),
+        ).pack(anchor="w")
+        tk.Label(
+            head, text=f"作者：{self.AUTHOR}", bg=theme.BG, fg=theme.GREEN,
+            font=(self._family, 10, "bold"),
+        ).pack(anchor="w", pady=(px(6), 0))
+        tk.Label(
+            head, text=self.TAGLINE, bg=theme.BG, fg=theme.MUTED,
+            font=(self._family, 8),
+        ).pack(anchor="w", pady=(px(4), 0))
+
+        # 2. 免责声明
+        body = self._card(px, row=1, pady=(px(12), 0))
+        tk.Label(
+            body, text="免责声明", bg=theme.SURFACE, fg=theme.AMBER,
+            font=(self._family, 9, "bold"),
+        ).pack(anchor="w")
+        tk.Label(
+            body, text=self.DISCLAIMER, bg=theme.SURFACE, fg=theme.MUTED,
+            font=(self._family, 9), justify="left", wraplength=wrap,
+        ).pack(anchor="w", pady=(px(6), 0))
+
+        # 3. 捐赠：收款码并排
+        body = self._card(px, row=2, pady=(px(10), 0))
+        tk.Label(
+            body, text="捐赠支持", bg=theme.SURFACE, fg=theme.AMBER,
+            font=(self._family, 9, "bold"),
+        ).pack(anchor="w")
+        tk.Label(
+            body, text=self.DONATE, bg=theme.SURFACE, fg=theme.MUTED,
+            font=(self._family, 9), justify="left", wraplength=wrap,
+        ).pack(anchor="w", pady=(px(6), 0))
+
+        row = tk.Frame(body, bg=theme.SURFACE)
+        row.pack(pady=(px(10), 0))
+        for caption, filename in self.CODES:
+            self._qr_block(row, px, caption, filename)
+
+        tk.Label(
+            body, text=self.CUSTOM, bg=theme.SURFACE, fg=theme.BLUE,
+            font=(self._family, 9), justify="left", wraplength=wrap,
+        ).pack(anchor="w", pady=(px(10), 0))
+
+        # 4. 底部
+        footer = tk.Frame(self, bg=theme.BG)
+        footer.grid(row=3, column=0, sticky="ew", padx=px(24),
+                    pady=(px(12), px(14)))
+        footer.columnconfigure(0, weight=1)
+        tk.Label(
+            footer, text="感谢使用，祝刷图顺利。", bg=theme.BG, fg=theme.DIM,
+            font=(self._family, 8),
+        ).grid(row=0, column=0, sticky="w")
+        app._button(footer, "关闭", self.destroy).grid(row=0, column=1, sticky="e")
+
+        # 高度按内容实测：不同字体、不同缩放比例下都不会把「关闭」切掉
+        self.update_idletasks()
+        height = min(self.winfo_reqheight(), int(self.winfo_screenheight() * 0.92))
+        self.geometry(
+            f"{width}x{height}"
+            f"+{app.winfo_x() + px(80)}+{app.winfo_y() + px(20)}"
+        )
+
+    def _card(self, px: int, row: int, pady: tuple[int, int]) -> tk.Frame:
+        """一块带边框的卡片，返回可以往里塞东西的内层 Frame。"""
+        outer = tk.Frame(
+            self, bg=theme.SURFACE, highlightthickness=1,
+            highlightbackground=theme.BORDER,
+        )
+        outer.grid(row=row, column=0, sticky="ew", padx=px(24), pady=pady)
+        inner = tk.Frame(outer, bg=theme.SURFACE)
+        inner.pack(fill="both", expand=True, padx=px(16), pady=px(12))
+        return inner
+
+    def _qr_block(
+        self, parent: tk.Misc, px: int, caption: str, filename: str,
+    ) -> None:
+        """一枚收款码：图 + 下方文字。图缺失时贴一块占位提示，不许崩。"""
+        box = tk.Frame(parent, bg=theme.SURFACE)
+        box.pack(side="left", padx=px(10))
+
+        path = os.path.join(config.project_root(), "assets", filename)
+        image: tk.PhotoImage | None = None
+        if os.path.exists(path):
+            try:
+                image = tk.PhotoImage(file=path)
+            except tk.TclError:
+                image = None
+        if image is not None:
+            self._images.append(image)  # 不留引用会被回收，图上就是一片空白
+            tk.Label(box, image=image, bg=theme.SURFACE, bd=0).pack()
+        else:
+            tk.Label(
+                box, text=f"缺少 assets/{filename}", bg=theme.SURFACE_2,
+                fg=theme.AMBER, font=(self._family, 8),
+                width=22, height=8,
+            ).pack()
+        tk.Label(
+            box, text=caption, bg=theme.SURFACE, fg=theme.TEXT,
+            font=(self._family, 9),
+        ).pack(pady=(px(6), 0))
 
 
 def run() -> None:
