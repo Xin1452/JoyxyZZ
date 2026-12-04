@@ -189,6 +189,7 @@ def options_from_config(cfg, who: str, stages=None) -> dict[str, object]:
         "sell_skill_junk": cfg.sell_skill_junk,
         "sell_skill_equip": cfg.sell_skill_equip,
         "sell_skill_after": cfg.sell_skill_after,
+        "sell_mount_key": cfg.sell_mount_key,
         "stele_point": list(cfg.stele_point),
         "stele_entry": list(cfg.stele_entry),
         "stele_walk": list(cfg.stele_walk),
@@ -578,10 +579,11 @@ class ChainRunner:
                 "walk_fix_y": opts.get("walk_fix_y", False),
                 # 卖垃圾单独作为一段，日志更清楚，也不受 auto_sell 开关影响
                 "sell": False,
-                # 顺路卖垃圾（auto_sell）时要用的三个技能键也带上
+                # 顺路卖垃圾（auto_sell）时要用的几个键也带上
                 "sell_skill_junk": opts.get("sell_skill_junk", "Q"),
                 "sell_skill_equip": opts.get("sell_skill_equip", "F"),
                 "sell_skill_after": opts.get("sell_skill_after", "W"),
+                "sell_mount_key": opts.get("sell_mount_key", "D"),
             })
         elif stage == "sell":
             base.update({
@@ -592,6 +594,8 @@ class ChainRunner:
                 "skill_junk": opts.get("sell_skill_junk", "Q"),
                 "skill_equip": opts.get("sell_skill_equip", "F"),
                 "skill_after": opts.get("sell_skill_after", "W"),
+                # 卖完垃圾、还原「隐藏别的角色」之后按一下：上坐骑
+                "mount_key": opts.get("sell_mount_key", "D"),
                 "anchor": _last_walk(opts.get("route")),
             })
         elif stage == "stele":

@@ -12,6 +12,11 @@
     点「卖掉背包里所有装备」之前 → 莲花咒（默认 F）
     卖完装备、离开这一步之前 → 吃蜘蛛药（默认 W）
 
+最后再按一下上坐骑（用户约定 2026-12-04，默认 D，配置项 sell_mount_key）。
+顺序是**先还原「隐藏别的角色」（V）再上坐骑**：V 是开关，带着「只看自己」的
+状态按坐骑键容易被吃掉；而且后面三段（石碑 / 进屋 / 跑楼层）都要走路，早点
+骑上能省时间。
+
 两趟原先各干等 60 秒，现在改成**每 10 秒看一眼左下角聊天框**：游戏把完成提示
 打出来就立刻进下一步，不用把 60 秒耗完；`sell_wait` 退成兜底上限 —— 万一聊天框
 的字没认出来，仍旧等满这个时间再往下走，不会把流程卡死。
@@ -95,6 +100,12 @@ SKILL_JUNK = "Q"
 SKILL_EQUIP = "F"
 SKILL_AFTER = "W"
 SKILL_WAIT = 0.8     # 按完等一会儿，让技能 / 药真的生效再点菜单
+
+# 卖完垃圾、把「隐藏别的角色」还原之后按一下：上坐骑（用户约定 2026-12-04）。
+# 后面三段（石碑 / 进屋 / 跑楼层）全是长距离走路，骑着走省时间。
+# 键名在 config.json 的 sell_mount_key 里改，写空字符串 = 不上坐骑。
+MOUNT_KEY = "D"
+MOUNT_WAIT = 0.6     # 上坐骑也有个动作过程，等它播完再交给下一步
 
 # 摊位窗口的标题栏（浅色）在那一条窄带上，关掉之后那里是游戏场景（深色）。
 # 实测占比：开着 0.347，菜单开着 0.000，什么都没有 0.000 —— 拿它专门判断
@@ -773,10 +784,11 @@ def run(
         except (TypeError, ValueError):
             anchor = None
 
-    # 三个技能键（都能在 config.json 里改；空 = 不按）
+    # 三个技能键 + 上坐骑键（都能在 config.json 里改；空 = 不按）
     skill_junk = _skill_of(options, "skill_junk", SKILL_JUNK)
     skill_equip = _skill_of(options, "skill_equip", SKILL_EQUIP)
     skill_after = _skill_of(options, "skill_after", SKILL_AFTER)
+    mount_key = _skill_of(options, "mount_key", MOUNT_KEY)
 
     hidden = False
     try:
@@ -823,6 +835,20 @@ def run(
 
         # 2.5 两趟都完了：吃一颗蜘蛛药（默认 W）再离开这一步
         _cast(hwnd, who, stop, emit, skill_after, "蜘蛛药")
+
+        # 2.6 先把「隐藏别的角色」还原（V），再上坐骑。
+        #     用户约定顺序（2026-12-04）：吃蜘蛛药 → 还原 V → 按 D 上坐骑。
+        #     V 是开关，正常路径下这里主动还原一次，finally 里那句就成了兜底
+        #     （中途出错时才轮到它）。
+        if hidden:
+            _release_others(hwnd, who, emit)
+            hidden = False
+
+        # 2.7 上坐骑：后面石碑 / 进屋 / 跑楼层三段全是长距离走路，骑着跑省时间。
+        #     按下这一下就往下走，不确认有没有真骑上 —— 游戏里的坐骑状态没有
+        #     可靠的字可以认（坐骑名会飘在角色身上、还会被怪挡住），硬认反而
+        #     容易误判成「没骑上」白等。真是没骑上，影响也只是后面几段走得慢点。
+        _cast(hwnd, who, stop, emit, mount_key, "上坐骑", wait=MOUNT_WAIT)
     except RuntimeError as exc:
         emit("error", f"{who}：{exc}")
         return False

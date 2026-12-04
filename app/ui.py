@@ -329,7 +329,7 @@ class App(tk.Tk):
         # 进屋跳跃 / 第 N 层 · 挪 N 格 / 跑楼层 / 发送按键 / 按键 / 刷新 /
         # 自动刷新 / 间隔 / 置顶 / 匹配 / 候选进程）都是开发时用来一段一段试的
         # 调试入口。用户要求（2026-12-04）从界面上撤掉，只留「zz清垃圾」+ 暂停 /
-        # 停止 + 三个技能键 + 轮询。
+        # 停止 + 顺带按的几个键 + 轮询。
         # 控件本身仍然创建、只是不 grid（不上屏）：各处 `_set_xxx` / `_sync_controls`
         # 还在 configure 它们，留着对象就不用到处加判断；要恢复某个按钮，把对应的
         # grid 加回来即可。
@@ -420,13 +420,14 @@ class App(tk.Tk):
         )
         self.btn_chain_stop.grid(row=0, column=2, padx=(0, self.px(8)))
 
-        # 卖垃圾那三口技能的按键，界面上直接改（回车 / 点别处生效，写空 = 不按）
+        # 卖垃圾那一路上顺带按的键，界面上直接改（回车 / 点别处生效，写空 = 不按）
         skill_box = tk.Frame(bar, bg=theme.BG)
         skill_box.grid(row=0, column=3, padx=(0, self.px(8)))
         self.skill_vars: dict[str, tk.StringVar] = {}
         self._skill_entry(skill_box, "仙体", "sell_skill_junk")
         self._skill_entry(skill_box, "莲花咒", "sell_skill_equip")
         self._skill_entry(skill_box, "蜘蛛药", "sell_skill_after")
+        self._skill_entry(skill_box, "坐骑", "sell_mount_key")
 
         self.btn_key = self._button(bar, f"发送按键 {self.cfg.send_key}", self._send_key)
 
@@ -567,7 +568,7 @@ class App(tk.Tk):
         self._log(f"延迟时间改为 {value:.0f} 秒", "off")
 
     def _skill_entry(self, parent: tk.Misc, caption: str, field_name: str) -> None:
-        """卖垃圾那三口技能各配一个输入框（仙体 / 莲花咒 / 蜘蛛药）。
+        """卖垃圾这一路上顺带按的键各配一个输入框（仙体 / 莲花咒 / 蜘蛛药 / 坐骑）。
 
         用户约定（2026-12-04）：Q / F / W 要能在界面上改，不用去翻 config.json。
         规则和「发送按键」那个输入框一致：回车或点别处生效，写空字符串 = 不按，
@@ -613,6 +614,7 @@ class App(tk.Tk):
             "sell_skill_junk": "仙体",
             "sell_skill_equip": "莲花咒",
             "sell_skill_after": "蜘蛛药",
+            "sell_mount_key": "坐骑",
         }.get(field_name, field_name)
         self._log(f"{label}的按键已改为 {value or '（不按）'}", "on")
 
@@ -1362,6 +1364,7 @@ class App(tk.Tk):
             "sell_skill_junk": self.cfg.sell_skill_junk,
             "sell_skill_equip": self.cfg.sell_skill_equip,
             "sell_skill_after": self.cfg.sell_skill_after,
+            "sell_mount_key": self.cfg.sell_mount_key,
             "retries": self.cfg.retry_times,
         }
         if not self.traveler.start(pid, options):
@@ -1401,7 +1404,8 @@ class App(tk.Tk):
             f" 每 {every:.0f} 秒看聊天框等「自动售卖完成！」 → ESC →"
             f" 放{self._skill_label(self.cfg.sell_skill_equip, '莲花咒')} → 卖掉背包里所有装备"
             " → 确定 → 等「自动售卖装备完成！」 → ESC →"
-            f" 放{self._skill_label(self.cfg.sell_skill_after, '蜘蛛药')}",
+            f" 放{self._skill_label(self.cfg.sell_skill_after, '蜘蛛药')} →"
+            f" 还原角色显示 → 按{self._skill_label(self.cfg.sell_mount_key, '坐骑')}",
             "on",
         )
         self._log(
@@ -1426,6 +1430,7 @@ class App(tk.Tk):
             "skill_junk": self.cfg.sell_skill_junk,
             "skill_equip": self.cfg.sell_skill_equip,
             "skill_after": self.cfg.sell_skill_after,
+            "mount_key": self.cfg.sell_mount_key,
             "anchor": anchor,
             "retries": self.cfg.retry_times,
         }):

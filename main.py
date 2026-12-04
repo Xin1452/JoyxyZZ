@@ -56,12 +56,21 @@ def ensure_elevated() -> bool:
     if is_elevated() or "--no-elevate" in sys.argv:
         return False
 
-    script = os.path.abspath(__file__)
     args = [a for a in sys.argv[1:] if a != "--no-elevate"]
-    params = subprocess.list2cmdline([script] + args)
+    if getattr(sys, "frozen", False):
+        # 打包成 exe：自己就是可执行文件，直接把参数原样传给自己。
+        # 这时 sys.executable 是 exe 路径，__file__ 指向解包目录里的 main.py。
+        target = sys.executable
+        params = subprocess.list2cmdline(args)
+        workdir = os.path.dirname(os.path.abspath(sys.executable))
+    else:
+        script = os.path.abspath(__file__)
+        target = sys.executable
+        params = subprocess.list2cmdline([script] + args)
+        workdir = os.path.dirname(script)
     try:
         rc = ctypes.windll.shell32.ShellExecuteW(
-            None, "runas", sys.executable, params, os.path.dirname(script), 1
+            None, "runas", target, params, workdir, 1
         )
     except Exception:  # noqa: BLE001
         return False

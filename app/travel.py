@@ -297,6 +297,8 @@ class TravelRunner:
                 "skill_junk": opts.get("sell_skill_junk", "Q"),
                 "skill_equip": opts.get("sell_skill_equip", "F"),
                 "skill_after": opts.get("sell_skill_after", "W"),
+                # 卖完顺带上坐骑（默认 D），键名同样跟配置走
+                "mount_key": opts.get("sell_mount_key", "D"),
                 "ui_wait": ui_wait,
                 "anchor": last_walk,
                 "retries": opts.get("retries", 5),

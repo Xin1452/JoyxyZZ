@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from dataclasses import dataclass, field, asdict
 
 DEFAULT_TARGET = "草球伴侣大众版.exe"
@@ -32,6 +33,14 @@ DEFAULT_ROUTE: tuple[dict[str, object], ...] = (
 
 
 def project_root() -> str:
+    """程序和它的配置文件所在的目录。
+
+    打包成 exe 之后 `__file__` 落在 PyInstaller 的临时解包目录里（每次运行都
+    不一样、退出就删），所以那时要改用 exe 自己所在的目录 —— 否则 config.json
+    读的是包内那份只读副本，改完存不回去，zz.log 也会写进临时目录里找不到。
+    """
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -67,6 +76,9 @@ class Config:
     sell_skill_junk: str = "Q"         # 点「挂完蜘蛛卖垃圾」之前放一次：仙体
     sell_skill_equip: str = "F"        # 点「卖掉背包里所有装备」之前放一次：莲花咒
     sell_skill_after: str = "W"        # 卖完装备、进下一步之前放一次：吃蜘蛛药
+    # 卖完垃圾、把「隐藏别的角色」还原之后按一下：上坐骑（用户约定 2026-12-04）。
+    # 后面几段都是长距离走路，骑着走能省时间；写空字符串 = 不上坐骑。
+    sell_mount_key: str = "D"
     # 石碑（碗子山黄金塔：往裂缝里塞信纸，进「蜘蛛之屋」）
     # 石碑在画面上的位置（比例坐标）。右键只点这一个固定点，不做像素级扫描。
     stele_point: list[float] = field(default_factory=lambda: [0.208, 0.595])
@@ -146,6 +158,7 @@ class Config:
         self.sell_skill_junk = _skill_key(self.sell_skill_junk, "Q")
         self.sell_skill_equip = _skill_key(self.sell_skill_equip, "F")
         self.sell_skill_after = _skill_key(self.sell_skill_after, "W")
+        self.sell_mount_key = _skill_key(self.sell_mount_key, "D")
         self.stele_point = _point_pair(self.stele_point) or [0.208, 0.595]
         self.stele_entry = _walk_pair(self.stele_entry) or [35, 24]
         self.stele_walk = _walk_pair(self.stele_walk) or [25, 26]
@@ -334,6 +347,7 @@ def load() -> Config:
     cfg.sell_skill_junk = data.get("sell_skill_junk", cfg.sell_skill_junk)
     cfg.sell_skill_equip = data.get("sell_skill_equip", cfg.sell_skill_equip)
     cfg.sell_skill_after = data.get("sell_skill_after", cfg.sell_skill_after)
+    cfg.sell_mount_key = data.get("sell_mount_key", cfg.sell_mount_key)
     cfg.auto_sell = bool(data.get("auto_sell", cfg.auto_sell))
     cfg.stele_point = data.get("stele_point", cfg.stele_point)
     cfg.stele_entry = data.get("stele_entry", cfg.stele_entry)
