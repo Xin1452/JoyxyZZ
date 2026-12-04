@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.spec
+build/
+dist/
+.venv/
+config.local.json
+
+# 运行时产物：日志、路线坐标缓存
+*.log
+route_cache.json
+
+# 调试时落盘的屏幕抓图样本
+*.bmp

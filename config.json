@@ -1,0 +1,79 @@
+{
+  "target_names": [
+    "草球伴侣大众版.exe"
+  ],
+  "match_mode": "exact",
+  "refresh_interval": 1,
+  "keep_on_top": false,
+  "sort_desc": true,
+  "send_key": "A",
+  "npc_name": "平顶山土地",
+  "transfer_target": "宝象国",
+  "route": [
+    {
+      "npc": "平顶山土地",
+      "target": "宝象国"
+    },
+    {
+      "npc": "宝象国土地",
+      "target": "碗子山黄金塔",
+      "walk": [
+        114,
+        30
+      ]
+    }
+  ],
+  "travel_wait": 3.0,
+  "ui_wait": 0.7,
+  "leg_wait": 3.5,
+  "walk_tolerance": 6,
+  "walk_timeout": 90.0,
+  "walk_wait": 2.5,
+  "walk_speed": 13.0,
+  "walk_fix_y": false,
+  "sell_wait": 60.0,
+  "sell_check_every": 10.0,
+  "auto_sell": false,
+  "stele_point": [
+    0.208,
+    0.595
+  ],
+  "stele_entry": [
+    35,
+    24
+  ],
+  "stele_walk": [
+    50,
+    26
+  ],
+  "stele_nudge_units": 10,
+  "stele_nudge_steps": 5,
+  "spider_walk": [
+    56,
+    26
+  ],
+  "spider_tolerance": 4,
+  "spider_y": [
+    27,
+    31
+  ],
+  "spider_jump": "SPACE",
+  "spider_portal": [
+    73,
+    31
+  ],
+  "spider_portal_tolerance": 1,
+  "spider_up": "UP",
+  "tower_target": 3,
+  "tower_shift": 30,
+  "retry_times": 5,
+  "retry_wait": 2.0,
+  "poll_enabled": false,
+  "poll_interval_min": 60,
+  "sell_skill_junk": "Q",
+  "sell_skill_equip": "F",
+  "sell_skill_after": "W",
+  "chain_delay_enabled": false,
+  "chain_delay_sec": 10.0,
+  "grab_print_only": false
+}

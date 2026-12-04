@@ -1,0 +1,785 @@
+"""完整一条龙：显示窗口 → 记下起步层数 → 停止挂机 → 回城 / 卖垃圾 / 石碑 /
+蜘蛛之屋 → 回到蜘蛛洞六后跑回起步那一层 → 点「开始」恢复挂机 → 点「隐藏」收起窗口。
+
+用户约定（2026-12-03）：起步时**先点「显示」把游戏窗口叫出来，趁角色还在挂机
+位置读一次 Y 坐标、判断它当前在第几层，然后才点「停止」**。这个层数要一路带到
+最后：等一趟流程跑完、重新回到蜘蛛洞六时，就以它为「跑楼层」的目标层数，跑回
+原来那层再开挂机，而不是用界面上选的层数。
+
+为什么要先读层再停挂机：挂机停在洞里第几层是这一趟想回到的位置，一旦点了停止、
+后面又回城传送，角色早就不在洞里了，那时候再读就没意义了。
+
+实现上不改动各段流程：chain 自己跑在后台线程里，按顺序创建各段的 Runner，
+用 start() 启动、轮询 drain() 转发日志、等它发 done 再进下一段。各段内部都会调
+gamewindow.prepare()（显示 + 停止），这时窗口已显示、挂机已停，两步都是幂等的，
+不会重复点按钮。
+
+容错（用户约定 2026-12-03）：**每个步骤最多重试 5 次**。以前某一段报一次 error
+（典型是卖垃圾按 ESC 没关掉窗口）整条龙就停死，现在会先恢复画面再重跑这一段，
+重试都过不去才真正停下 —— 停的时候挂机依旧保持停止，不会把角色丢在半路。
+次数和间隔在 config.json 的 `retry_times` / `retry_wait` 里改。
+
+界面上还有「暂停 / 继续」和「停止」两个键：暂停会把当前段**正在等待的动作一起
+冻住**（这一段的所有 `stop.wait()` 都挂在 ChainGate 上，鼠标键盘不会继续动），
+恢复后从原处接着跑；停止则整条龙收工，挂机保持停止。
+
+多选（用户约定 2026-12-04）：列表里可以 Ctrl / Shift 多选几个角色，一条龙按
+**列表从上到下**一个一个跑 —— 某个角色整趟跑完（成功或重试耗尽）才轮到下一个，
+绝不并行抢鼠标键盘。所有角色共用一个暂停 / 停止闸门：暂停冻住当前角色，停止则
+整批收工、后续角色都不跑；某个角色没跑完时它自己的挂机保持停止，但会接着跑
+下一个角色，最后汇总成功 / 失败数。
+"""
+
+from __future__ import annotations
+
+import queue
+import threading
+import time
+from typing import Callable
+
+from . import automation, gamewindow, mouse, vision, walk
+from . import sell as sell_mod
+from . import tower as tower_mod
+from .sell import SellRunner
+from .spider import SpiderRunner
+from .stele import SteleRunner
+from .tower import TowerRunner
+from .travel import TravelRunner
+
+Emit = Callable[[str, object], None]
+
+ALL_STAGES: tuple[str, ...] = ("travel", "sell", "stele", "spider", "tower")
+STAGE_LABELS: dict[str, str] = {
+    "travel": "回城传送",
+    "sell": "卖垃圾",
+    "stele": "石碑",
+    "spider": "进屋跳跃 + 传送",
+    "tower": "跑楼层",
+}
+
+
+class ChainGate:
+    """把「停止」和「暂停」合成一个 threading.Event 形状的对象，注入各段 Runner。
+
+    各段流程只认 `stop.is_set()` / `stop.wait(t)` / `stop.set()`，全部经过这里：
+
+    - `is_set()` / `set()` / `wait()` 里的「停止」= 一条龙真正被叫停（和原来一样）
+    - **暂停时 `wait()` 挂起，不消耗等待时间**：按暂停时正在等 60 秒的自动售卖、
+      等弹窗、重试间隔都会原地冻住，恢复后接着把剩下的时间等完，不会白等也不会
+      提前往下跑
+    - `clear()` 故意是空操作：chain 的停止标志只在 `ChainRunner.start()` 里清一次，
+      段 Runner 的 `start()` 里那句 `self._stop.clear()` 不能把用户刚点的「停止」抹掉
+
+    这样暂停是「真的不动鼠标键盘」，而不是只在两段之间不推进。
+    """
+
+    _TICK = 0.12
+
+    def __init__(self, stop: threading.Event, paused: threading.Event) -> None:
+        self._stop = stop
+        self._paused = paused
+
+    def is_set(self) -> bool:
+        return self._stop.is_set()
+
+    def set(self) -> None:
+        self._stop.set()
+
+    def clear(self) -> None:
+        pass   # 见类说明：停止标志由 ChainRunner 统一管理
+
+    def wait(self, timeout: float | None = None) -> bool:
+        if self._stop.is_set():
+            return True
+        # 用「还剩多久」倒计时而不是绝对截止时间：暂停期间不扣时间，
+        # 恢复后接着把剩下的等完（原来用 deadline 会让暂停的几十秒白白算进去）
+        remaining = None if timeout is None else max(0.0, float(timeout))
+        while True:
+            if self._stop.is_set():
+                return True
+            if self._paused.is_set():
+                time.sleep(self._TICK)
+                continue
+            if remaining is not None and remaining <= 0:
+                return False
+            step = self._TICK if remaining is None else min(self._TICK, remaining)
+            t0 = time.monotonic()
+            if self._stop.wait(step):
+                return True
+            if remaining is not None:
+                remaining -= max(0.0, time.monotonic() - t0)
+
+
+def _last_walk(route: object) -> list[int] | None:
+    """路线最后一段的走位坐标，卖垃圾用它当「别被带太远」的锚点。"""
+    if not isinstance(route, (list, tuple)):
+        return None
+    for leg in reversed(route):
+        if not isinstance(leg, dict):
+            continue
+        dest = leg.get("walk")
+        if isinstance(dest, (list, tuple)) and len(dest) == 2:
+            try:
+                return [int(dest[0]), int(dest[1])]
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def read_start_floor(
+    hwnd: int, who: str, stop: threading.Event, emit: Emit,
+) -> int | None:
+    """显示窗口之后、停止挂机之前读一次 Y，判断当前在蜘蛛洞六第几层。
+
+    读不到（地图不对 / 画面还没画出来 / y 对不上 1~5 层）返回 None，由编排层
+    用配置里的目标层兜底，不把整条流程卡死在第一步。单独抽成函数方便验证。
+    """
+    if not walk.ensure_front(hwnd):
+        emit("log", f"{who}：游戏窗口没能切到最前面，读坐标再试一次")
+
+    cur = None
+    for _ in range(3):
+        cur = walk.read_coords(hwnd, tries=3, expect_map=tower_mod.MAP_NAME)
+        if cur is not None:
+            break
+        if stop.wait(0.4):
+            return None
+
+    if cur is None:
+        try:
+            info = vision.read_map_info(hwnd)
+            detail = f"现在在「{info.map_name}」({info.x}, {info.y})"
+        except Exception:  # noqa: BLE001
+            detail = "连地图名都读不到"
+        emit("log", f"{who}：起步没读到蜘蛛洞六的坐标（{detail}），这层记录用配置兜底")
+        return None
+
+    level = tower_mod.floor_of(cur[1])
+    if level is None:
+        emit(
+            "log",
+            f"{who}：起步 Y={cur[1]} 对不上蜘蛛洞六的 1~5 层，用配置里的目标层兜底",
+        )
+        return None
+
+    emit(
+        "action",
+        f"{who}：起步在 ({cur[0]}, {cur[1]})，Y={cur[1]} → 第 {level} 层；"
+        "记下来，等回到蜘蛛洞六就跑回这一层",
+    )
+    return level
+
+
+def options_from_config(cfg, who: str, stages=None) -> dict[str, object]:
+    """把配置对象摊成一条龙要的 options（界面和命令行共用这一处）。"""
+    opts: dict[str, object] = {
+        "who": who,
+        "key": cfg.send_key,
+        "route": [dict(leg) for leg in cfg.route],
+        "travel_wait": cfg.travel_wait,
+        "ui_wait": cfg.ui_wait,
+        "leg_wait": cfg.leg_wait,
+        "walk_tolerance": cfg.walk_tolerance,
+        "walk_timeout": cfg.walk_timeout,
+        "walk_wait": cfg.walk_wait,
+        "walk_speed": cfg.walk_speed,
+        "walk_fix_y": cfg.walk_fix_y,
+        "sell_wait": cfg.sell_wait,
+        "sell_check_every": cfg.sell_check_every,
+        "sell_skill_junk": cfg.sell_skill_junk,
+        "sell_skill_equip": cfg.sell_skill_equip,
+        "sell_skill_after": cfg.sell_skill_after,
+        "stele_point": list(cfg.stele_point),
+        "stele_entry": list(cfg.stele_entry),
+        "stele_walk": list(cfg.stele_walk),
+        "stele_nudge_units": cfg.stele_nudge_units,
+        "stele_nudge_steps": cfg.stele_nudge_steps,
+        "spider_walk": list(cfg.spider_walk),
+        "spider_tolerance": cfg.spider_tolerance,
+        "spider_y": list(cfg.spider_y),
+        "spider_jump": cfg.spider_jump,
+        "spider_portal": list(cfg.spider_portal),
+        "spider_portal_tolerance": cfg.spider_portal_tolerance,
+        "spider_up": cfg.spider_up,
+        "shift": cfg.tower_shift,
+        # 容错：每段最多重试几次、重试之间等几秒
+        "retry_times": cfg.retry_times,
+        "retry_wait": cfg.retry_wait,
+        # 起步读不到层数时才用界面上选的层数兜底
+        "fallback_target": cfg.tower_target,
+        # 点下「zz清垃圾」之后先干等几秒再动手（方便人趁这几秒去锁屏做实验）
+        "delay": cfg.chain_delay_sec if cfg.chain_delay_enabled else 0.0,
+    }
+    if stages is not None:
+        opts["stages"] = list(stages)
+    return opts
+
+
+class ChainRunner:
+    """一次完整一条龙，跑在后台线程里，进度通过队列回传。"""
+
+    def __init__(
+        self,
+        targets_getter: Callable[[], list[str]],
+        window_timeout: float = 10.0,
+    ) -> None:
+        self._targets_getter = targets_getter
+        self.window_timeout = window_timeout
+        self._queue: "queue.Queue[tuple[str, object]]" = queue.Queue()
+        self._stop = threading.Event()
+        self._paused = threading.Event()
+        # 所有段共用这一个闸门：暂停时连正在等待的那一段一起冻住
+        self._gate = ChainGate(self._stop, self._paused)
+        self._thread: threading.Thread | None = None
+        # 一次可以跑多个角色：按列表顺序一个一个来，绝不并行
+        self._targets: list[tuple[int, str]] = []
+        self._opts_factory: Callable[[str], dict[str, object]] = lambda _who: {}
+        self._progress: tuple[int, int] = (0, 0)
+
+    @property
+    def running(self) -> bool:
+        return bool(self._thread and self._thread.is_alive())
+
+    @property
+    def paused(self) -> bool:
+        return self._paused.is_set()
+
+    @property
+    def progress(self) -> tuple[int, int]:
+        """(当前第几个角色, 一共几个角色)；没在跑时是 (0, 0)。"""
+        return self._progress
+
+    def start(
+        self,
+        targets: int | list[tuple[int, str]],
+        options: dict[str, object] | Callable[[str], dict[str, object]],
+    ) -> bool:
+        """开跑。
+
+        `targets` 给一个 PID（命令行 / 老用法）或 `[(PID, 角色名), ...]`（界面多选）。
+        `options` 可以是固定 dict，也可以是**按角色名生成 options 的函数** —— 多选时
+        每个角色的 `who` 不一样，界面要按角色各生成一份。
+        """
+        if self.running:
+            return False
+        if isinstance(targets, int):
+            who = ""
+            if isinstance(options, dict):
+                who = str(options.get("who") or "")
+            self._targets = [(targets, who)]
+        else:
+            try:
+                self._targets = [(int(pid), str(name)) for pid, name in targets]
+            except (TypeError, ValueError):
+                return False
+        if not self._targets:
+            return False
+        if callable(options):
+            self._opts_factory = options
+        else:
+            base = dict(options or {})
+            self._opts_factory = lambda _who: dict(base)
+        self._stop.clear()
+        self._paused.clear()
+        self._progress = (0, len(self._targets))
+        self._thread = threading.Thread(
+            target=self._run, name="chain-runner", daemon=True
+        )
+        self._thread.start()
+        return True
+
+    def pause(self) -> None:
+        """暂停：当前段的每一个等待都原地冻住，恢复后接着跑。"""
+        self._paused.set()
+
+    def resume(self) -> None:
+        """继续：解除暂停。"""
+        self._paused.clear()
+
+    def stop(self) -> None:
+        """停止：整条龙收工，挂机保持停止。顺手解除暂停，让段线程能立刻退出。"""
+        self._paused.clear()
+        self._stop.set()
+
+    def drain(self) -> list[tuple[str, object]]:
+        items: list[tuple[str, object]] = []
+        while True:
+            try:
+                items.append(self._queue.get_nowait())
+            except queue.Empty:
+                return items
+
+    def _emit(self, kind: str, payload: object) -> None:
+        self._queue.put((kind, payload))
+
+    def _run(self) -> None:
+        spot = mouse.cursor_pos()
+        try:
+            self._pipeline()
+        except Exception as exc:  # noqa: BLE001
+            self._emit("error", f"zz清垃圾失败：{exc}")
+        finally:
+            try:
+                mouse.move_cursor(*spot)
+            except Exception:  # noqa: BLE001
+                pass
+            self._emit("done", None)
+
+    # -------------------------------------------------------------- 编排
+
+    def _pipeline(self) -> None:
+        """按列表顺序逐个角色跑完整趟，一个跑完才轮到下一个（绝不并行）。"""
+        total = len(self._targets)
+        failed: list[str] = []
+        for index, (pid, hint) in enumerate(self._targets, 1):
+            if self._stop.is_set():
+                return
+            # 暂停中不启动下一个角色（当前角色的等待已被闸门冻住）
+            if self._wait_if_paused():
+                return
+            self._progress = (index, total)
+            label = hint or f"PID {pid}"
+            if total > 1:
+                self._emit(
+                    "action", f"===== zz清垃圾 {index}/{total} 个角色：{label} =====",
+                )
+            try:
+                opts = self._opts_factory(hint)
+            except Exception as exc:  # noqa: BLE001
+                self._emit("error", f"{label}：生成配置失败：{exc}")
+                opts = {}
+            # ⓪ 延迟开跑：点下按钮之后先什么都不碰，等 N 秒再动鼠标键盘。
+            #    用户约定（2026-12-04）：他会在这几秒里锁屏，用来看「锁屏之后鼠标
+            #    键盘还能不能用、相机 A 还能不能抓到画面」。整批只等一次。
+            if index == 1:
+                try:
+                    delay = float(opts.get("delay") or 0.0)
+                except (TypeError, ValueError):
+                    delay = 0.0
+                if delay > 0 and not self._delay_start(delay):
+                    return
+            if not self._run_one(pid, hint, opts):
+                failed.append(label)
+            if self._stop.is_set():
+                return
+            if index < total:
+                self._emit(
+                    "log", f"{label}：这一趟结束，接着跑列表里的下一个角色",
+                )
+                if self._gate.wait(1.5):
+                    return
+        if total > 1:
+            if failed:
+                self._emit(
+                    "error",
+                    f"zz清垃圾跑完 {total} 个角色，其中 {len(failed)} 个没跑完："
+                    f"{'、'.join(failed)}（它们的挂机保持停止）",
+                )
+            else:
+                self._emit("action", f"zz清垃圾：{total} 个角色全部跑完")
+
+    def _run_one(
+        self, pid: int, hint: str, opts: dict[str, object],
+    ) -> bool:
+        """一个角色跑完整趟 ①~⑥；返回是否全部走完。
+
+        某个角色失败只记一笔，不打断后面角色 —— 它自己的挂机保持停止、不会点
+        「开始」，由 `_pipeline` 接着跑列表里的下一个。
+        """
+        panel = gamewindow.panel_of(pid, self._targets_getter)
+        if panel is None:
+            self._emit("error", "这一行的草球伴侣已经不在运行了")
+            return False
+        who = str(opts.get("who") or hint or panel.name or f"PID {pid}")
+        if not panel.name:
+            self._emit("error", f"{who}：读不到角色名，不知道哪个游戏窗口是它的")
+            return False
+        if not automation.is_elevated():
+            self._emit(
+                "error",
+                "权限不足：zz清垃圾要真实点鼠标键盘、点草球伴侣的按钮，本程序必须和"
+                "游戏一样以管理员身份运行。请关掉后用「运行.bat」重新启动。",
+            )
+            return False
+
+        raw_stages = opts.get("stages")
+        if isinstance(raw_stages, str):
+            raw_stages = [raw_stages]
+        stages = [s for s in (raw_stages or ALL_STAGES) if s in ALL_STAGES]
+        if not stages:
+            stages = list(ALL_STAGES)
+        total = len(stages)
+        self._emit(
+            "action",
+            f"{who}：zz清垃圾开始 —— " + " → ".join(STAGE_LABELS[s] for s in stages),
+        )
+
+        # ① 显示游戏窗口（还不停挂机）
+        hwnd = gamewindow.ensure_shown(
+            who, getattr(panel, "button", None), self._gate, self._emit,
+            self.window_timeout,
+        )
+        if not hwnd:
+            self._emit("error", f"{who}：没找到它的游戏窗口，zz清垃圾停下")
+            return False
+        if self._stop.is_set():
+            return False
+
+        # ①.5 画面自检：两条抓图通道各试一次，结论直接写进日志。
+        # 用户约定（2026-12-04）：锁屏 / 熄屏实验就靠这条日志定性 ——
+        # 输入桌面是不是 Default、相机 A 是不是全黑、相机 B 拍到的是什么。
+        self._probe_and_report(hwnd, who)
+
+        # ② 趁角色还在挂机位置，读 Y 判断起步在第几层
+        level = read_start_floor(hwnd, who, self._gate, self._emit)
+        if self._stop.is_set():
+            return False
+
+        # ③ 再点「停止」停挂机
+        if not gamewindow.ensure_stopped(who, panel, self._gate, self._emit):
+            self._emit("error", f"{who}：挂机没停下来，zz清垃圾不往下跑")
+            return False
+        if self._stop.is_set():
+            return False
+
+        try:
+            fallback = int(opts.get("fallback_target", 5))
+        except (TypeError, ValueError):
+            fallback = 5
+        target = level if level is not None else fallback
+        target = max(1, min(tower_mod.TOP_FLOOR, target))
+        if level is None:
+            self._emit("log", f"{who}：起步层数没读到，改用第 {target} 层当目标")
+        else:
+            self._emit(
+                "action",
+                f"{who}：这一趟的目标层数 = 起步记录的第 {target} 层"
+                "（不看界面上选的层数）",
+            )
+
+        # ④ 一段一段往下跑。用户约定（2026-12-03）：**每个步骤最多重试 5 次**。
+        # 以前某一段只要报一次 error（例如卖垃圾按 ESC 没关掉窗口）整条龙就停死，
+        # 现在先恢复画面再重跑这一段；重试都过不去才真正停下，且挂机保持停止。
+        try:
+            retries = int(opts.get("retry_times", 5) or 5)
+        except (TypeError, ValueError):
+            retries = 5
+        retries = max(1, min(10, retries))
+        try:
+            retry_wait = float(opts.get("retry_wait", 2.0) or 2.0)
+        except (TypeError, ValueError):
+            retry_wait = 2.0
+        retry_wait = max(0.2, min(15.0, retry_wait))
+
+        for index, stage in enumerate(stages, 1):
+            if self._stop.is_set():
+                return False
+            label = STAGE_LABELS[stage]
+            seg_opts = self._stage_options(stage, opts, who, target)
+            ok = False
+            for attempt in range(1, retries + 1):
+                if self._stop.is_set():
+                    return False
+                # 暂停中不启动下一段（当前段正在跑时，它自己的等待已被闸门冻住）
+                if self._wait_if_paused():
+                    return False
+                if attempt == 1:
+                    self._emit(
+                        "action", f"===== zz清垃圾 {index}/{total}：{label} =====",
+                    )
+                else:
+                    self._emit(
+                        "action",
+                        f"===== zz清垃圾 {index}/{total}：{label}"
+                        f" 第 {attempt}/{retries} 次重试 =====",
+                    )
+                runner = self._make_runner(stage)
+                if runner is None:
+                    ok = True      # stages 已过滤，理论不会发生
+                    break
+                if self._drive(runner, pid, seg_opts):
+                    ok = True
+                    break
+                if self._stop.is_set():
+                    return False
+                if attempt < retries:
+                    self._emit(
+                        "log",
+                        f"{who}：「{label}」第 {attempt} 次没跑完，"
+                        f"{retry_wait:.0f} 秒后重跑（还剩 {retries - attempt} 次机会）",
+                    )
+                    if self._gate.wait(retry_wait):
+                        return False
+                    self._recover(hwnd, panel, who)
+            if not ok:
+                self._emit(
+                    "error",
+                    f"{who}：「{label}」重试 {retries} 次都没跑完，"
+                    "zz清垃圾停在这里，挂机保持停止",
+                )
+                return False
+            self._emit("log", f"===== zz清垃圾 {index}/{total}：{label} 完成 =====")
+
+        # ⑤ 点「开始」恢复挂机（跑楼层那段自己也点，这里幂等兜底）
+        if self._stop.is_set():
+            return False
+        if not gamewindow.ensure_running(who, panel, self._gate, self._emit):
+            self._emit("error", f"{who}：最后没点成「开始」，手动点一下")
+            self._report_map(hwnd, who)
+            return False
+        self._emit("action", f"{who}：挂机已恢复")
+        # 先读一次最终位置（截图要求窗口还露着），再收窗口
+        self._report_map(hwnd, who)
+
+        # ⑥ 第 10 步：点「隐藏」把游戏窗口收起来 —— 挂机已经在跑了，
+        #    留着窗口只是占着屏幕。藏不起来不影响这一趟的结果。
+        if self._stop.is_set():
+            return True
+        gamewindow.ensure_hidden(
+            who, getattr(panel, "button", None), self._gate, self._emit,
+        )
+        self._emit("action", f"{who}：zz清垃圾全部完成（挂机已恢复，窗口已隐藏）")
+        return True
+
+    def _make_runner(self, stage: str):
+        getter = self._targets_getter
+        if stage == "travel":
+            return TravelRunner(getter, window_timeout=self.window_timeout)
+        if stage == "sell":
+            return SellRunner(getter, window_timeout=self.window_timeout)
+        if stage == "stele":
+            return SteleRunner(getter, window_timeout=self.window_timeout)
+        if stage == "spider":
+            return SpiderRunner(getter, window_timeout=self.window_timeout)
+        if stage == "tower":
+            return TowerRunner(getter, window_timeout=self.window_timeout)
+        return None
+
+    def _stage_options(
+        self, stage: str, opts: dict[str, object], who: str, target: int,
+    ) -> dict[str, object]:
+        """把一条龙的配置拆成某一段要用的 options（和各段按钮传的保持一致）。"""
+        base: dict[str, object] = {
+            "who": who,
+            # 段内动作（收窗等）的重试次数跟段级重试保持一致
+            "retries": opts.get("retry_times", 5),
+        }
+        if stage == "travel":
+            base.update({
+                "key": opts.get("key", "A"),
+                "route": [dict(leg) for leg in (opts.get("route") or [])],
+                "travel_wait": opts.get("travel_wait", 3.0),
+                "ui_wait": opts.get("ui_wait", 0.7),
+                "leg_wait": opts.get("leg_wait", 3.5),
+                "walk_tolerance": opts.get("walk_tolerance", 6),
+                "walk_timeout": opts.get("walk_timeout", 90.0),
+                "walk_wait": opts.get("walk_wait", 2.5),
+                "walk_speed": opts.get("walk_speed", 13.0),
+                "walk_fix_y": opts.get("walk_fix_y", False),
+                # 卖垃圾单独作为一段，日志更清楚，也不受 auto_sell 开关影响
+                "sell": False,
+                # 顺路卖垃圾（auto_sell）时要用的三个技能键也带上
+                "sell_skill_junk": opts.get("sell_skill_junk", "Q"),
+                "sell_skill_equip": opts.get("sell_skill_equip", "F"),
+                "sell_skill_after": opts.get("sell_skill_after", "W"),
+            })
+        elif stage == "sell":
+            base.update({
+                "ui_wait": opts.get("ui_wait", 0.7),
+                "sell_wait": opts.get("sell_wait", 60.0),
+                "sell_check_every": opts.get("sell_check_every", 10.0),
+                # 三个技能键：仙体 / 莲花咒 / 吃蜘蛛药
+                "skill_junk": opts.get("sell_skill_junk", "Q"),
+                "skill_equip": opts.get("sell_skill_equip", "F"),
+                "skill_after": opts.get("sell_skill_after", "W"),
+                "anchor": _last_walk(opts.get("route")),
+            })
+        elif stage == "stele":
+            base.update({
+                "ui_wait": opts.get("ui_wait", 0.7),
+                "point": list(opts.get("stele_point") or [0.208, 0.595]),
+                "entry": list(opts.get("stele_entry") or [35, 24]),
+                "walk": list(opts.get("stele_walk") or [25, 26]),
+                "nudge_units": opts.get("stele_nudge_units", 10),
+                "nudge_steps": opts.get("stele_nudge_steps", 5),
+            })
+        elif stage == "spider":
+            base.update({
+                "walk": list(opts.get("spider_walk") or [56, 26]),
+                "tolerance": opts.get("spider_tolerance", 4),
+                "y_range": list(opts.get("spider_y") or [27, 31]),
+                "jump": opts.get("spider_jump", "SPACE"),
+                "portal": list(opts.get("spider_portal") or [73, 31]),
+                "portal_tolerance": opts.get("spider_portal_tolerance", 1),
+                "up": opts.get("spider_up", "UP"),
+            })
+        elif stage == "tower":
+            # 关键：目标层数用起步记录的那层，不是界面上选的层数
+            base.update({
+                "target": target,
+                "shift": opts.get("shift", tower_mod.SHIFT_DISTANCE),
+                "up": "UP",
+            })
+        return base
+
+    def _wait_if_paused(self) -> bool:
+        """暂停中一直挂起；返回 True 表示被叫停，False 表示可以继续。"""
+        while self._paused.is_set():
+            if self._stop.is_set():
+                return True
+            time.sleep(0.12)
+        return self._stop.is_set()
+
+    def _delay_start(self, seconds: float) -> bool:
+        """延迟开跑倒计时；返回 False 表示被「停止」叫停，整批不跑。
+
+        这几十秒里**不碰鼠标键盘、也不点草球伴侣**，人可以从容地锁屏。倒计时每秒
+        写一条日志，回来翻 zz.log 就知道程序是哪一刻真正开始动作的；暂停能冻住
+        倒计时（不扣时间），停止立刻退出。
+        """
+        left = int(round(seconds))
+        self._emit(
+            "action",
+            f"延迟 {left} 秒后开始：这 {left} 秒内不碰鼠标键盘，"
+            "现在可以去锁屏 / 走开（倒计时每秒记一条日志）",
+        )
+        if left <= 0:
+            return not self._stop.is_set()
+        while left > 0:
+            if self._gate.wait(1.0):
+                self._emit("log", "延迟等待中被叫停，zz清垃圾不跑了")
+                return False
+            left -= 1
+            if left > 0:
+                self._emit("log", f"还有 {left} 秒开始")
+            else:
+                self._emit("action", "延迟结束，现在开始动手")
+        return not self._stop.is_set()
+
+    def _probe_and_report(self, hwnd: int, who: str) -> None:
+        """两条抓图通道各试一次，把「现在能不能看清画面」写进日志。
+
+        这一步只读不写（不点鼠标、不按键、不挪窗口），所以锁屏实验里放在最前面
+        最安全：它不会把系统从锁屏状态弄醒，也不会影响后面的判定。
+        """
+        try:
+            probe = vision.probe_capture(hwnd)
+        except Exception as exc:  # noqa: BLE001
+            self._emit("log", f"{who}：画面自检失败（{exc}）")
+            return
+
+        self._emit("log", f"{who}：画面自检 —— " + vision.describe_probe(probe))
+        desktop = str(probe.get("desktop") or "")
+        if desktop and desktop.lower() != "default":
+            self._emit(
+                "error",
+                f"{who}：当前不在 Default 桌面（{desktop}），说明电脑处于锁屏 / 屏保"
+                "登录界面：截图只能拿到登录界面，OCR 一定认不出游戏里的字。"
+                "鼠标键盘事件通常也进不去游戏，这一趟大概率要卡住",
+            )
+            return
+
+        print_item = probe.get("print")
+        if isinstance(print_item, dict) and print_item.get("ok"):
+            if print_item.get("blank"):
+                self._emit(
+                    "log",
+                    f"{who}：相机 A（PrintWindow）这次是全黑，已按配置"
+                    + (
+                        "强制使用（grab_print_only=true，黑图也交给 OCR）"
+                        if vision.PRINT_ONLY
+                        else "自动退回相机 B（屏幕抓取）"
+                    ),
+                )
+        else:
+            self._emit("log", f"{who}：相机 A（PrintWindow）抓不到，只能用相机 B")
+
+    def _recover(self, hwnd: int, panel, who: str) -> None:
+        """某一段失败、准备重跑之前，把画面恢复成干净状态。
+
+        段失败时常常伴着「窗口被收起 / 残留对话框没关 / 焦点跑到别的窗口」，
+        直接重跑会一直卡在同一个地方。这里做三件幂等的事：把游戏窗口叫回来、
+        切回前台、按几下 ESC 把残留窗口收掉。恢复动作的日志用静默 emit 吞掉，
+        免得重试期间刷出一堆「按了 ESC 窗口还开着」之类的红字干扰判断；
+        任何一步失败都不影响重试本身。
+        """
+        quiet: Emit = lambda _kind, _payload: None
+        self._emit("log", f"{who}：重跑前先恢复画面（叫回窗口 / 切前台 / 收残留窗口）")
+        try:
+            gamewindow.ensure_shown(
+                who, getattr(panel, "button", None), self._gate, quiet,
+                self.window_timeout,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            walk.ensure_front(hwnd)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            sell_mod._esc(hwnd, who, self._gate, quiet, retries=2)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _drive(self, runner, pid: int, options: dict[str, object]) -> bool:
+        """同步驱动一个段：转发日志，等它结束；出错 / 被叫停就返回 False。
+
+        各段失败时都会发 error；成功时一般还会发一次 arrived（带最终地图位置）。
+        个别情况下点完「开始」窗口被收起，arrived 读不出来，这时只要没报 error
+        就仍然算这段走完了，只是补一条日志说明没拿到最终位置。
+
+        暂停靠注入闸门实现：各 Runner 都把 stop 存在 `_stop` 上、`start()` 里只
+        clear 不重新赋值，所以把闸门塞进去，段流程里所有 `stop.wait()` 就都会在
+        暂停时原地冻住 —— 不用改 5 个 Runner。
+        """
+        runner._stop = self._gate
+        if not runner.start(pid, options):
+            self._emit("error", "这一段没能启动（上一段可能还在跑）")
+            return False
+        failed = False
+        arrived = False
+
+        def _pump() -> None:
+            nonlocal failed, arrived
+            for kind, payload in runner.drain():
+                if kind == "done":
+                    continue
+                if kind == "error":
+                    failed = True
+                elif kind == "arrived":
+                    arrived = True
+                self._emit(kind, payload)
+
+        while True:
+            _pump()
+            if not runner.running:
+                _pump()  # 收尾再排一次，别丢最后一两条日志
+                break
+            if self._stop.is_set():
+                runner.stop()
+                deadline = time.monotonic() + 8.0
+                while runner.running and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                _pump()
+                return False
+            self._stop.wait(0.15)
+
+        if not failed and not arrived:
+            self._emit(
+                "log",
+                "这一段没报错但也没报最终位置（窗口可能被收起来了），接着往下走",
+            )
+        return not failed
+
+    def _report_map(self, hwnd: int, who: str) -> None:
+        try:
+            info = vision.read_map_info(hwnd)
+        except Exception:  # noqa: BLE001
+            return
+        self._emit("arrived", (who, info))
+
+
+__all__ = [
+    "ChainRunner", "ChainGate", "read_start_floor", "options_from_config",
+    "ALL_STAGES", "STAGE_LABELS",
+]

@@ -1,0 +1,13 @@
+# 「读取地图」功能需要 OCR：识别游戏窗口右上角的地图名与坐标
+# RapidOCR 负责主力识别（对游戏像素字体更准，离线运行）
+rapidocr_onnxruntime>=1.3.0
+
+# 备用识别引擎：Windows 自带的 OCR（没装 RapidOCR 时自动退回）
+winrt-runtime
+winrt-Windows.Media.Ocr
+winrt-Windows.Graphics.Imaging
+winrt-Windows.Storage
+winrt-Windows.Storage.Streams
+winrt-Windows.Foundation
+winrt-Windows.Foundation.Collections
+winrt-Windows.Globalization

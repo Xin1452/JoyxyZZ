@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>草球伴侣进程监控 · zz清垃圾流程说明</title>
+<style>
+  :root{
+    --bg:#f6f7f9; --card:#ffffff; --text:#1c2128; --muted:#5b6472;
+    --line:#e3e6eb; --accent:#1f6feb; --accent-bg:#eaf2ff;
+    --green:#1a7f4b; --green-bg:#e8f6ee; --amber:#8a5a00; --amber-bg:#fdf3e3;
+    --red:#b42318; --red-bg:#fdeceb;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--bg); color:var(--text);
+    font:15px/1.75 "Microsoft YaHei UI","Microsoft YaHei",-apple-system,sans-serif;
+  }
+  .wrap{max-width:980px; margin:0 auto; padding:40px 28px 72px}
+  header{border-bottom:1px solid var(--line); padding-bottom:20px; margin-bottom:28px}
+  h1{margin:0 0 8px; font-size:26px; letter-spacing:.5px}
+  .sub{color:var(--muted); font-size:13px}
+  .badge{
+    display:inline-block; margin-left:8px; padding:1px 9px; border-radius:10px;
+    background:var(--accent-bg); color:var(--accent); font-size:12px; vertical-align:2px;
+  }
+  h2{margin:34px 0 12px; font-size:19px; padding-left:11px; border-left:4px solid var(--accent)}
+  h3{margin:22px 0 8px; font-size:15.5px; color:#2b3440}
+  p{margin:8px 0}
+  ul,ol{margin:8px 0 8px 22px; padding:0}
+  li{margin:5px 0}
+  code{
+    background:#eef1f5; padding:1px 5px; border-radius:4px;
+    font:13px/1.5 Consolas,"Courier New",monospace;
+  }
+  table{
+    width:100%; border-collapse:collapse; margin:12px 0 6px;
+    background:var(--card); font-size:14px;
+    box-shadow:0 1px 0 var(--line);
+  }
+  th,td{border:1px solid var(--line); padding:9px 11px; text-align:left; vertical-align:top}
+  th{background:#f0f3f7; font-weight:600; white-space:nowrap}
+  td.k{white-space:nowrap; font-weight:700; text-align:center; color:var(--accent); width:52px}
+  td.lv{white-space:nowrap; font-weight:600}
+  .why{color:var(--muted); font-size:13px}
+  .chain{
+    background:var(--card); border:1px solid var(--line); border-radius:10px;
+    padding:16px 18px; margin:14px 0; font-size:14px; line-height:2.1;
+  }
+  .chain b{color:var(--accent)}
+  .arrow{color:#9aa4b2; padding:0 4px}
+  .note{
+    border-left:4px solid var(--amber); background:var(--amber-bg);
+    padding:10px 14px; border-radius:0 6px 6px 0; margin:14px 0; font-size:14px;
+  }
+  .danger{
+    border-left:4px solid var(--red); background:var(--red-bg);
+    padding:10px 14px; border-radius:0 6px 6px 0; margin:14px 0; font-size:14px;
+  }
+  .ok{
+    border-left:4px solid var(--green); background:var(--green-bg);
+    padding:10px 14px; border-radius:0 6px 6px 0; margin:14px 0; font-size:14px;
+  }
+  footer{margin-top:44px; padding-top:16px; border-top:1px solid var(--line);
+    color:var(--muted); font-size:12.5px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>zz清垃圾 流程说明<span class="badge">v1.25.1</span></h1>
+  <div class="sub">草球伴侣进程监控 · 最后更新 2026-12-04 · 全程需要管理员权限</div>
+</header>
+
+<p>一句话：<strong>把角色从挂机里拎出来，回城卖掉垃圾和装备，塞信纸进石碑进蜘蛛之屋，
+跳到蜘蛛洞六，跑回它原本挂机的那一层，再重新挂机、把窗口收起来。</strong></p>
+
+<div class="chain">
+  <b>显示</b><span class="arrow">→</span>读 Y 记层<span class="arrow">→</span><b>停止挂机</b>
+  <span class="arrow">→</span>回城传送<span class="arrow">→</span>卖垃圾<span class="arrow">→</span>石碑
+  <span class="arrow">→</span>蜘蛛之屋<span class="arrow">→</span>跑回起始层
+  <span class="arrow">→</span><b>开始挂机</b><span class="arrow">→</span><b>隐藏窗口</b>
+</div>
+
+<h2>十步</h2>
+<table>
+  <tr><th>步</th><th>动作</th></tr>
+  <tr>
+    <td class="k">①</td>
+    <td>点草球伴侣「显示」 → 游戏窗口出现（<b>此时还没停挂机</b>）</td>
+  </tr>
+  <tr>
+    <td class="k">②</td>
+    <td>趁角色还在挂机位置，读一次 Y → 判断当前在蜘蛛洞六第几层，<b>记下来</b>
+      <div class="why">必须在停挂机之前读：停止 + 回城之后角色就不在洞里了。界面选的「第 N 层」只在读不到时兜底。</div>
+      <table>
+        <tr><th>层</th><th>Y 坐标（±2）</th></tr>
+        <tr><td class="lv">第 1 层（最下）</td><td>32</td></tr>
+        <tr><td class="lv">第 2 层</td><td>46</td></tr>
+        <tr><td class="lv">第 3 层</td><td>60</td></tr>
+        <tr><td class="lv">第 4 层</td><td>73</td></tr>
+        <tr><td class="lv">第 5 层（最上）</td><td>90</td></tr>
+      </table>
+    </td>
+  </tr>
+  <tr>
+    <td class="k">③</td>
+    <td>点「停止」 → 停挂机（此后直到第 ⑨ 步，挂机一直是停的）
+      <div class="why">按钮是开关，按文字判断：写着「开始」说明已经停了，不会再点。</div>
+    </td>
+  </tr>
+  <tr>
+    <td class="k">④</td>
+    <td>回城传送 —— <b>开跑先看一眼角色死没死</b>，两条路只走一条：
+      <table>
+        <tr><th>情况</th><th>怎么走</th></tr>
+        <tr>
+          <td class="lv">活着</td>
+          <td>按 <code>A</code> → 平顶山土地 →（选宝象国）→ 宝象国 → 宝象国土地 →（选碗子山黄金塔）
+            → 走位到 (114, 30)</td>
+        </tr>
+        <tr>
+          <td class="lv">死了</td>
+          <td>点死亡提示框上的「<b>去与阎王谈判</b>」→ 阎王殿 → <b>右键阎王</b> →
+            点窗口第一行「<b>复活到主城</b>」→ 复活在碗子山黄金塔的土地公旁边 → 走位到 (114, 30)</td>
+        </tr>
+      </table>
+      <div class="why">活着那条每段都是「右键 NPC → 点菜单里那一项 → 等场景加载」，位置记在缓存里，
+      下次直接照位置点，不再逐字认。<b>死了那条把两段土地公传送全省了</b>：复活点本来就在碗子山黄金塔，
+      程序复活后读一眼右上角地图栏，把「目的地就是这张图」的那段和它前面的段都跳过，只补最后那段走位
+      —— 将来复活点换成别的城，也会从对应的那一段接着跑，不会错乱。</div>
+      <div class="why">判断死没死很便宜：死亡提示框是一大块亮蓝面板，先数颜色（几毫秒），
+      看着像才认字确认。<b>认字放宽着用</b>：游戏像素字体常把「阎」画成「间」（实测读出
+      「去与间王谈判」），所以「阎王谈判 / 谈判 / 免死金牌」认到任一个就算死了；按钮字彻底
+      认不出来时，就按「使用免死金牌」右边那颗按钮的位置点。支线本身失败会报错并进入重试，
+      重试时人已经活了，走的就是按 <code>A</code> 回城。</div>
+    </td>
+  </tr>
+  <tr>
+    <td class="k">⑤</td>
+    <td>卖垃圾：道具货郎两趟，中间加三口技能
+      <table>
+        <tr><th>顺序</th><th>动作</th><th>默认键</th></tr>
+        <tr><td class="lv">1</td><td>按 <code>V</code> 把别的角色藏起来（人多会挡住货郎）</td><td>V</td></tr>
+        <tr><td class="lv">2</td><td>放<b>仙体</b></td><td><code>Q</code></td></tr>
+        <tr><td class="lv">3</td><td>右键道具货郎 →「挂完蜘蛛卖垃圾」→ 等聊天框出现「售卖完成」→ <code>ESC</code> 收窗</td><td>—</td></tr>
+        <tr><td class="lv">4</td><td>放<b>莲花咒</b></td><td><code>F</code></td></tr>
+        <tr><td class="lv">5</td><td>右键道具货郎 →「卖掉背包里所有装备」→ 确定 → 等「装备完成」→ <code>ESC</code> 收窗</td><td>—</td></tr>
+        <tr><td class="lv">6</td><td>吃一颗<b>蜘蛛药</b>，然后还原 <code>V</code></td><td><code>W</code></td></tr>
+      </table>
+      <div class="why">每 10 秒看一次左下角聊天框，最新三行里只要<b>包含</b>「售卖完成」/「装备完成」就提前收窗，
+      60 秒只是兜底上限。三个键都能在界面上改，写空 = 不按；按不进去只记日志，不中断流程。</div>
+    </td>
+  </tr>
+  <tr>
+    <td class="k">⑥</td>
+    <td>石碑：先走到 (35, 24) 且确认横坐标 ≤ 35 → 再走到 (25, 26) → 右键黄金石碑 →
+      「石碑上的裂缝」→ 接受 → 再塞一次 → 继续 → 完成 → 传送到蜘蛛之屋
+      <div class="why">卖完垃圾后站位不可信，所以先强制走回左边才开始找。点不到石碑时不是挪鼠标，
+      而是<b>让角色往左走 10 个横坐标单位</b>（25 → 15 → 5）再试同一个固定点，最多 5 档；
+      走完会复读坐标确认真的 ≤ 35，读不到就报错停手。</div>
+    </td>
+  </tr>
+  <tr>
+    <td class="k">⑦</td>
+    <td>进屋跳跃 + 传送：往右走到 x≈56 按<code>空格</code>跳上平台（y 落到 27~31）→ 往右走到 x≈73
+      按方向键<b>上</b> → 蜘蛛洞六</td>
+  </tr>
+  <tr>
+    <td class="k">⑧</td>
+    <td>跑楼层：目标层 = ② 记下的那一层（<b>不看界面选的「第 N 层」</b>）；站到传送点按<b>上</b>一层层往上，
+      没反应就左右微调 1~2 格重按；到层后按下面的规则横移
+      <table>
+        <tr><th>层</th><th>传送点</th><th>位置</th><th>到层后</th></tr>
+        <tr><td class="lv">第 1 层</td><td>(147, 32)</td><td>最右</td><td>不挪</td></tr>
+        <tr><td class="lv">第 2 层</td><td>(23, 45)</td><td>最左</td><td>往右挪 N 格</td></tr>
+        <tr><td class="lv">第 3 层</td><td>(133, 60)</td><td>最右</td><td>往左挪 N 格</td></tr>
+        <tr><td class="lv">第 4 层</td><td>(26, 73)</td><td>最左</td><td>往右挪 N 格</td></tr>
+        <tr><td class="lv">第 5 层</td><td>无（摆设）</td><td>—</td><td>往左挪 N 格</td></tr>
+      </table>
+      <div class="why">N 默认 30 格，界面上可改（0 = 不挪）。只上行不下行，当前层已经比目标高时直接报错。</div>
+    </td>
+  </tr>
+  <tr>
+    <td class="k">⑨</td>
+    <td>点「开始」 → 恢复挂机（按钮变成「停止」）
+      <div class="why">第 ⑧ 步末尾也会点一次，这里是幂等兜底。这一步没点成，第 ⑩ 步不会隐藏窗口。</div>
+    </td>
+  </tr>
+  <tr>
+    <td class="k">⑩</td>
+    <td>点「隐藏」 → 把游戏窗口收起来，这一趟结束
+      <div class="why">先读一次最终坐标（截图要窗口还露着）再隐藏；按钮写「隐藏」才点，写「显示」一下都不点。
+      点不动就直接调系统接口强制藏起来，挂机不受影响，藏不起来也不算失败。</div>
+    </td>
+  </tr>
+</table>
+
+<h2>出错、暂停、多角色</h2>
+<table>
+  <tr><th>情况</th><th>程序怎么做</th></tr>
+  <tr><td class="k">某一段失败</td><td>先叫回窗口、切前台、按 ESC 收掉残留窗口，等 2 秒重跑这一段，
+    默认最多 5 次（<code>retry_times</code>）。全失败才停：<b>挂机保持停止、不会点「开始」</b>。</td></tr>
+  <tr><td class="k">点了暂停</td><td>当前动作真的冻住，鼠标键盘不动；再点「继续」从原处接着跑，不重跑整段。</td></tr>
+  <tr><td class="k">点了停止</td><td>整批收工：后续段、后续角色都不跑，不点「开始」。关窗口等同停止。</td></tr>
+  <tr><td class="k">多选角色</td><td>按列表从上到下<b>一个一个</b>跑，绝不并行，共用一个暂停/停止。某个角色失败时它自己保持停止，
+    但会继续跑下一个，最后汇总成功/失败数。</td></tr>
+  <tr><td class="k">开了轮询</td><td>每 N 分钟按<b>当时选中</b>的角色再跑一趟；到点时上一趟还在跑就跳过这一轮并写明原因。
+    点「停止」只停这一趟，轮询继续。</td></tr>
+</table>
+
+<div class="danger">
+  <strong>锁屏状态下跑不完。</strong>锁屏后真实鼠标进不去游戏，会卡在点土地那一步（日志里会看到
+  「窗口没能切到最前面」）。要省电可以只关屏幕、不锁屏：设置 → 账户 → 登录选项 →「需要登录」设为
+  <b>从不</b>，屏保设为无，动态锁关掉，睡眠设为<b>从不</b>。
+</div>
+
+<div class="note">
+  <strong>出问题先翻日志。</strong>每条日志都写在软件目录的 <code>zz.log</code>，开跑第一行还有「画面自检」
+  （输入桌面 / 相机 A / 相机 B 能不能拿到画面），一眼就能看出是环境问题还是某一段的问题。
+</div>
+
+<footer>
+  草球伴侣进程监控 · zz清垃圾流程说明 · 本文档随程序放在 <code>docs/流程说明.html</code>，
+  界面右上角的「流程说明」就是打开它。
+</footer>
+
+</div>
+</body>
+</html>
