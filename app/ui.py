@@ -15,7 +15,6 @@ from . import (
     vision,
 )
 from .keyrunner import KeyRunner
-from .travel import TravelRunner
 from .sell import SellRunner
 from .stele import SteleRunner
 from .spider import SpiderRunner
@@ -59,7 +58,6 @@ class App(tk.Tk):
         self._count = 0
         self._reading = False
         self._keying = False
-        self._traveling = False
         self._selling = False
         self._steleing = False
         self._spidering = False
@@ -87,9 +85,6 @@ class App(tk.Tk):
         self.keyer = KeyRunner(
             targets_getter=lambda: list(self.cfg.target_names),
         )
-        self.traveler = TravelRunner(
-            targets_getter=lambda: list(self.cfg.target_names),
-        )
         self.seller = SellRunner(
             targets_getter=lambda: list(self.cfg.target_names),
         )
@@ -109,7 +104,7 @@ class App(tk.Tk):
             targets_getter=lambda: list(self.cfg.target_names),
         )
 
-        # 完整一条龙：起步记层数 → 回城 / 卖垃圾 / 石碑 / 蜘蛛之屋 →
+        # 完整一条龙：起步记层数 → 死亡回城 / 卖垃圾 / 石碑 / 蜘蛛之屋 →
         # 回到蜘蛛洞六跑回起步那层 → 点「开始」
         self.chain = ChainRunner(
             targets_getter=lambda: list(self.cfg.target_names),
@@ -345,7 +340,7 @@ class App(tk.Tk):
                  pady=(0, self.px(12)))
         bar.columnconfigure(4, weight=1)
 
-        # 各段的单独按钮（读取地图 / 回城传送 / 卖垃圾 / 顺路卖垃圾 / 石碑 /
+        # 各段的单独按钮（读取地图 / 卖垃圾 / 石碑 /
         # 进屋跳跃 / 第 N 层 · 挪 N 格 / 跑楼层 / 发送按键 / 按键 / 刷新 /
         # 自动刷新 / 间隔 / 置顶 / 匹配 / 候选进程）都是开发时用来一段一段试的
         # 调试入口。用户要求（2026-12-04）从界面上撤掉，只留「zz清垃圾」+ 暂停 /
@@ -357,14 +352,8 @@ class App(tk.Tk):
             bar, "读取地图", self._read_map, accent=True
         )
 
-        # 回城 → 点土地公 → 选宝象国 → 确认，一条龙
-        self.btn_travel = self._button(bar, "回城传送", self._travel)
-
         # 到碗子山黄金塔后找道具货郎清背包
         self.btn_sell = self._button(bar, "卖垃圾", self._sell)
-
-        # 传送 + 走位跑完之后，顺路把垃圾卖掉（省得每次都点两下）
-        self.btn_chain = self._button(bar, self._chain_label(), self._toggle_chain)
 
         # 碗子山黄金塔的石碑：塞信纸进裂缝，然后进秘道
         self.btn_stele = self._button(bar, "石碑", self._stele_task)
@@ -861,9 +850,6 @@ class App(tk.Tk):
             for kind, payload in self.keyer.drain():
                 self._on_keyer_event(kind, payload)
 
-            for kind, payload in self.traveler.drain():
-                self._on_travel_event(kind, payload)
-
             for kind, payload in self.seller.drain():
                 self._on_sell_event(kind, payload)
 
@@ -920,24 +906,6 @@ class App(tk.Tk):
                 self._log(f"{who}：已发送按键 {key}（{how}）", "on")
         elif kind == "done":
             self._set_keying(False)
-
-    def _on_travel_event(self, kind: str, payload: object) -> None:
-        if kind == "action":
-            self._log(str(payload), "on")
-        elif kind == "log":
-            self._log(str(payload), "info")
-        elif kind == "error":
-            self._log(str(payload), "error")
-        elif kind == "arrived":
-            who, info = payload  # type: ignore[misc]
-            self._log(f"{who}：传送后所在 {info}", "on")
-            if self._last_result is not None:
-                for proc in self._last_result.targets:
-                    if proc.character == who:
-                        self._maps[proc.pid] = info
-                self._render_rows(self._last_result)
-        elif kind == "done":
-            self._set_traveling(False)
 
     def _on_sell_event(self, kind: str, payload: object) -> None:
         if kind == "action":
@@ -1248,11 +1216,6 @@ class App(tk.Tk):
                 fg = theme.AMBER
             self.status_chip.configure(text=label, bg=theme.RED_BG, fg=fg)
             return
-        if self._traveling:
-            self.status_chip.configure(
-                text="●  回城传送中", bg=theme.RED_BG, fg=theme.AMBER
-            )
-            return
         if self._selling:
             self.status_chip.configure(
                 text="●  卖垃圾中", bg=theme.RED_BG, fg=theme.AMBER
@@ -1301,7 +1264,6 @@ class App(tk.Tk):
         jobs = (
             ("reader", self.reader.running, "读取地图"),
             ("keyer", self.keyer.running, "发送按键"),
-            ("traveler", self.traveler.running, "回城传送"),
             ("seller", self.seller.running, "卖垃圾"),
             ("stele", self.stele.running, "跑石碑"),
             ("spider", self.spider.running, "进屋跳跃"),
@@ -1403,75 +1365,6 @@ class App(tk.Tk):
         self.key_entry.configure(state="disabled" if keying else "normal")
         self._render_chip()
 
-    # ------------------------------------------------------------- 回城传送
-
-    def _travel(self) -> None:
-        if self.traveler.running:
-            return
-        busy = self._busy("traveler")
-        if busy:
-            self._log(f"正在{busy}，等它跑完再回城", "off")
-            return
-
-        picked = self._selected_row()
-        if picked is None:
-            self._log("列表是空的，先确认草球伴侣在运行", "error")
-            return
-        pid, character = picked
-
-        self._set_traveling(True)
-        route_text = " → ".join(
-            f"{leg['npc']}→{leg['target']}"
-            + (f"→走位{tuple(leg['walk'])}" if leg.get("walk") else "")
-            for leg in self.cfg.route
-        )
-        self._log(
-            f"回城传送（{character}）：显示窗口 → 停止挂机 → 按 {self.cfg.send_key} 回城 → {route_text}"
-            + (" → 卖垃圾" if self.cfg.auto_sell else ""),
-            "on",
-        )
-        self._log(
-            "角色要是躺着（画面有「去与阎王谈判」），改成点它进阎王殿、右键阎王"
-            "复活到主城，再从碗子山黄金塔的土地旁接着走位",
-            "off",
-        )
-        self._log(
-            "流程要把游戏窗口切到前台并真实点鼠标，这期间请不要动鼠标 / 切窗口",
-            "off",
-        )
-        options = {
-            "key": self.cfg.send_key,
-            "route": [dict(leg) for leg in self.cfg.route],
-            "travel_wait": self.cfg.travel_wait,
-            "ui_wait": self.cfg.ui_wait,
-            "leg_wait": self.cfg.leg_wait,
-            "walk_tolerance": self.cfg.walk_tolerance,
-            "walk_timeout": self.cfg.walk_timeout,
-            "walk_wait": self.cfg.walk_wait,
-            "walk_speed": self.cfg.walk_speed,
-            "walk_fix_y": self.cfg.walk_fix_y,
-            "sell": self.cfg.auto_sell,
-            "sell_wait": self.cfg.sell_wait,
-            "sell_check_every": self.cfg.sell_check_every,
-            "sell_skill_junk": self.cfg.sell_skill_junk,
-            "sell_skill_equip": self.cfg.sell_skill_equip,
-            "sell_skill_after": self.cfg.sell_skill_after,
-            "sell_mount_key": self.cfg.sell_mount_key,
-            "retries": self.cfg.retry_times,
-        }
-        if not self.traveler.start(pid, options):
-            self._set_traveling(False)
-
-    def _set_traveling(self, traveling: bool) -> None:
-        self._traveling = traveling
-        self.btn_travel.configure(
-            text="传送中…" if traveling else "回城传送",
-            bg=theme.SURFACE_3 if traveling else theme.SURFACE_2,
-            fg=theme.TEXT,
-            state="disabled" if traveling else "normal",
-        )
-        self._render_chip()
-
     # ------------------------------------------------------------- 卖垃圾
 
     def _sell(self) -> None:
@@ -1508,12 +1401,9 @@ class App(tk.Tk):
         self._log(
             "全程要切前台真实点鼠标，这期间请不要动鼠标 / 切窗口", "off",
         )
-        # 路线上最后一段要走到的地方，就是道具货郎所在的位置：
+        # 主城落点（home_point）就是道具货郎所在的位置：
         # 自动售卖这一阵子角色可能被带着走开，卖垃圾时靠它自己走回来
-        anchor = next(
-            (leg["walk"] for leg in reversed(self.cfg.route) if leg.get("walk")),
-            None,
-        )
+        anchor = list(self.cfg.home_point)
         if not self.seller.start(pid, {
             "who": character,
             "ui_wait": self.cfg.ui_wait,
@@ -1765,7 +1655,8 @@ class App(tk.Tk):
             )
         self._log(
             "zz清垃圾：显示窗口 → 读 Y 记下起步在第几层 → 停止挂机 →"
-            " 回城传送（角色死了就先点「去与阎王谈判」复活到主城）→ 卖垃圾 →"
+            f" 死亡回城（按 {self.cfg.death_key} 自杀 → 等死亡弹窗 →"
+            " 点「去与阎王谈判」复活到主城 → 走位）→ 卖垃圾 →"
             " 石碑 → 进屋跳跃 + 传送 → 回到蜘蛛洞六后"
             f" 跑回起步那一层 → 往旁边挪 {self.cfg.tower_shift} 格 → 点「开始」"
             " → 点「隐藏」收起窗口",
@@ -2031,8 +1922,6 @@ class App(tk.Tk):
         )
         if not self._keying:
             self.btn_key.configure(text=f"发送按键 {self.cfg.send_key}")
-        if not self._traveling:
-            self.btn_travel.configure(text="回城传送")
         if not self._selling:
             self.btn_sell.configure(text="卖垃圾")
         if not self._steleing:
@@ -2052,7 +1941,6 @@ class App(tk.Tk):
                 text="继续" if self.chain.paused else "暂停", state="normal"
             )
             self.btn_chain_stop.configure(text="停止", state="normal")
-        self.btn_chain.configure(text=self._chain_label())
         self.btn_poll.configure(
             text=self._poll_label(),
             bg=theme.GREEN if self.cfg.poll_enabled else theme.SURFACE_2,
@@ -2071,24 +1959,6 @@ class App(tk.Tk):
         self.attributes("-topmost", self.cfg.keep_on_top)
         config.save(self.cfg)
         self._sync_controls()
-
-    def _chain_label(self) -> str:
-        return "顺路卖垃圾：开" if self.cfg.auto_sell else "顺路卖垃圾：关"
-
-    def _toggle_chain(self) -> None:
-        """「回城传送」跑完要不要接着卖垃圾。"""
-        self.cfg.auto_sell = not self.cfg.auto_sell
-        config.save(self.cfg)
-        self._sync_controls()
-        if self.cfg.auto_sell:
-            self._log(
-                "「回城传送」跑完会接着找道具货郎卖垃圾"
-                f"（每 {self.cfg.sell_check_every:.0f} 秒看一次聊天框，看到完成提示就走，"
-                f"最多等 {self.cfg.sell_wait:.0f} 秒兜底）",
-                "on",
-            )
-        else:
-            self._log("「回城传送」跑完就结束，不再顺路卖垃圾", "off")
 
     def _open_folder(self, event: tk.Event) -> None:
         row = self.tree.identify_row(event.y)
@@ -2125,7 +1995,6 @@ class App(tk.Tk):
         finally:
             self.reader.stop()
             self.keyer.stop()
-            self.traveler.stop()
             self.seller.stop()
             self.stele.stop()
             self.spider.stop()

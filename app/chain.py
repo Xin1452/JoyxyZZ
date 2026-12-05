@@ -15,7 +15,9 @@
 
 用户约定（2026-12-05）：④ 从「回城传送（按 A 土地符）」换成**死亡回城** ——
 按自杀键把角色弄死，等死亡弹窗，再从阎王殿复活到主城，然后走位到 (114, 30)。
-见 `deathreturn.py`；老的 travel 段只在命令行里单独调试用，不在默认流程里。
+见 `deathreturn.py`。**老的「回城传送」整段已删除**（v1.31.0）：它要找土地公、
+点菜单、认确定，既用不上也是 OCR 大户；土地公那套的 NPC 名字与路线配置一并清掉，
+复活后的落点改由 `config.home_point` 一个坐标描述。
 
 实现上不改动各段流程：chain 自己跑在后台线程里，按顺序创建各段的 Runner，
 用 start() 启动、轮询 drain() 转发日志、等它发 done 再进下一段。各段内部都会调
@@ -53,20 +55,16 @@ from .sell import SellRunner
 from .spider import SpiderRunner
 from .stele import SteleRunner
 from .tower import TowerRunner
-from .travel import TravelRunner
 
 Emit = Callable[[str, object], None]
 
 # 「死亡回城」取代了原来的「回城传送」④（用户约定 2026-12-05）：
 # 死了就按自杀键 → 等死亡弹窗 → 阎王殿复活到主城，**不再按土地符 A**。
-# travel 段还留着（命令行 `--chain Mad2 travel` 可以单独调试），只是不在默认流程里。
-ALL_STAGES: tuple[str, ...] = (
-    "death", "travel", "sell", "stele", "spider", "tower",
-)
+# 老的 travel 段已在 v1.31.0 整段删除，这里只剩真正在跑的几段。
+ALL_STAGES: tuple[str, ...] = ("death", "sell", "stele", "spider", "tower")
 DEFAULT_STAGES: tuple[str, ...] = ("death", "sell", "stele", "spider", "tower")
 STAGE_LABELS: dict[str, str] = {
     "death": "死亡回城",
-    "travel": "回城传送",
     "sell": "卖垃圾",
     "stele": "石碑",
     "spider": "进屋跳跃 + 传送",
@@ -126,22 +124,6 @@ class ChainGate:
                 remaining -= max(0.0, time.monotonic() - t0)
 
 
-def _last_walk(route: object) -> list[int] | None:
-    """路线最后一段的走位坐标，卖垃圾用它当「别被带太远」的锚点。"""
-    if not isinstance(route, (list, tuple)):
-        return None
-    for leg in reversed(route):
-        if not isinstance(leg, dict):
-            continue
-        dest = leg.get("walk")
-        if isinstance(dest, (list, tuple)) and len(dest) == 2:
-            try:
-                return [int(dest[0]), int(dest[1])]
-            except (TypeError, ValueError):
-                return None
-    return None
-
-
 def read_start_floor(
     hwnd: int, who: str, stop: threading.Event, emit: Emit,
 ) -> int | None:
@@ -191,13 +173,11 @@ def options_from_config(cfg, who: str, stages=None) -> dict[str, object]:
     opts: dict[str, object] = {
         "who": who,
         "key": cfg.send_key,
-        "route": [dict(leg) for leg in cfg.route],
-        "travel_wait": cfg.travel_wait,
+        # 复活后要走到的位置，也是卖垃圾那一段的锚点（默认 (114, 30)）
+        "home_point": list(cfg.home_point),
         "ui_wait": cfg.ui_wait,
-        "leg_wait": cfg.leg_wait,
         "walk_tolerance": cfg.walk_tolerance,
         "walk_timeout": cfg.walk_timeout,
-        "walk_wait": cfg.walk_wait,
         "walk_speed": cfg.walk_speed,
         "walk_fix_y": cfg.walk_fix_y,
         "sell_wait": cfg.sell_wait,
@@ -578,8 +558,6 @@ class ChainRunner:
         getter = self._targets_getter
         if stage == "death":
             return DeathRunner(getter, window_timeout=self.window_timeout)
-        if stage == "travel":
-            return TravelRunner(getter, window_timeout=self.window_timeout)
         if stage == "sell":
             return SellRunner(getter, window_timeout=self.window_timeout)
         if stage == "stele":
@@ -610,34 +588,12 @@ class ChainRunner:
                     "death_check_every", config.DEATH_CHECK_DEFAULT
                 ),
                 "death_timeout": opts.get("death_timeout", config.DEATH_TIMEOUT),
-                # 复活后要走到的位置 = 路线上最后一段的 walk（默认 (114, 30)）
-                "anchor": _last_walk(opts.get("route")),
+                # 复活后要走到的位置（默认 (114, 30)）
+                "anchor": opts.get("home_point"),
                 "walk_tolerance": opts.get("walk_tolerance", 6),
                 "walk_timeout": opts.get("walk_timeout", 90.0),
                 "walk_speed": opts.get("walk_speed", 13.0),
                 "walk_fix_y": opts.get("walk_fix_y", False),
-            })
-        elif stage == "travel":
-            base.update({
-                "key": opts.get("key", "A"),
-                "route": [dict(leg) for leg in (opts.get("route") or [])],
-                "travel_wait": opts.get("travel_wait", 3.0),
-                "ui_wait": opts.get("ui_wait", 0.7),
-                "leg_wait": opts.get("leg_wait", 3.5),
-                "walk_tolerance": opts.get("walk_tolerance", 6),
-                "walk_timeout": opts.get("walk_timeout", 90.0),
-                "walk_wait": opts.get("walk_wait", 2.5),
-                "walk_speed": opts.get("walk_speed", 13.0),
-                "walk_fix_y": opts.get("walk_fix_y", False),
-                # 卖垃圾单独作为一段，日志更清楚，也不受 auto_sell 开关影响
-                "sell": False,
-                # 顺路卖垃圾（auto_sell）时要用的几个键也带上
-                "sell_wait": opts.get("sell_wait", 60.0),
-                "sell_check_every": opts.get("sell_check_every", sell_mod.CHECK_EVERY),
-                "sell_skill_junk": opts.get("sell_skill_junk", "Q"),
-                "sell_skill_equip": opts.get("sell_skill_equip", "F"),
-                "sell_skill_after": opts.get("sell_skill_after", "W"),
-                "sell_mount_key": opts.get("sell_mount_key", "D"),
             })
         elif stage == "sell":
             base.update({
@@ -650,7 +606,7 @@ class ChainRunner:
                 "skill_after": opts.get("sell_skill_after", "W"),
                 # 卖完垃圾、还原「隐藏别的角色」之后按一下：上坐骑
                 "mount_key": opts.get("sell_mount_key", "D"),
-                "anchor": _last_walk(opts.get("route")),
+                "anchor": opts.get("home_point"),
             })
         elif stage == "stele":
             base.update({

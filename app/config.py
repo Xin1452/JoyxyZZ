@@ -35,17 +35,10 @@ DEATH_CHECK_MAX = 60.0
 DEATH_CHECK_DEFAULT = 5.0    # 每隔几秒看一次有没有死，界面上可改
 DEATH_TIMEOUT = 120.0        # 最多等多久，超时就判这一步失败
 
-# 「回城传送」这条链路要认的三处文字，换地图时按需改
-DEFAULT_NPC = "平顶山土地"
-DEFAULT_TRANSFER = "宝象国"
-
-# 默认路线 = 连着做两段：先在平顶山找土地公去宝象国，
-# 落地后再找宝象国土地去碗子山黄金塔。每段都是「右键 NPC → 点菜单某一项 → 确定」。
-# 每段还能带一个 walk=[x, y]：这一段落地后按住方向键走到那个坐标。
-DEFAULT_ROUTE: tuple[dict[str, object], ...] = (
-    {"npc": "平顶山土地", "target": "宝象国"},
-    {"npc": "宝象国土地", "target": "碗子山黄金塔", "walk": [114, 30]},
-)
+# 主城落点坐标（用户约定 2026-12-05）：死亡回城复活在碗子山黄金塔土地公旁边，
+# 复活后要走位到这个横坐标，才够得着「道具货郎」卖垃圾。
+# 这个点同时兼作卖垃圾那一段的锚点（「别被带太远」的参照）。
+HOME_POINT = [114, 30]
 
 
 def project_root() -> str:
@@ -68,13 +61,6 @@ class Config:
     keep_on_top: bool = False          # 窗口置顶
     sort_desc: bool = False            # 角色名列倒序
     send_key: str = "A"                # 「发送按键」用的键，可改成 F1、SPACE 等
-    npc_name: str = DEFAULT_NPC        # 回城点上的 NPC 名字（右键点它）
-    transfer_target: str = DEFAULT_TRANSFER  # 弹窗菜单里要点的那一行
-    # 传送路线：一段接一段地跑，第一段之前先按回城键
-    route: list[dict[str, object]] = field(
-        default_factory=lambda: [dict(x) for x in DEFAULT_ROUTE]
-    )
-    travel_wait: float = 3.0           # 按回城键后等多久再找 NPC（秒）
     # 死亡回城（v1.29.0）：点「显示」→ 点「停止」之后，先按自杀键把角色弄死，
     # 等死亡弹窗出现就走阎王殿复活到主城；**不再按土地符 A 回城**。
     death_key: str = DEATH_KEY_DEFAULT  # 自杀键，写空 = 不按（那就永远等不到死，别这么配）
@@ -82,21 +68,20 @@ class Config:
     death_press_wait: float = DEATH_PRESS_WAIT   # 每次之间隔几秒
     death_check_every: float = DEATH_CHECK_DEFAULT  # 每隔几秒看一次死没死
     death_timeout: float = DEATH_TIMEOUT           # 最多等多久（秒）
+    # 复活后要走到的坐标（碗子山黄金塔主城），也是卖垃圾那一段的锚点。
+    home_point: list[int] = field(default_factory=lambda: list(HOME_POINT))
     ui_wait: float = 0.7               # 每次点击后等弹窗出来（秒）
-    leg_wait: float = 3.5              # 上一段传送完、等场景加载好再做下一段（秒）
     # OCR 推理线程数（v1.30.0）。实测 1 线程慢一倍，2 线程已跑满收益，
     # 再多只是和正在五开的游戏抢核，所以默认 2。
     ocr_threads: int = 2
     # 走位（按住方向键到指定坐标）
     walk_tolerance: int = 6            # 坐标误差多少格内算到了（x 落在 65~120 都算对）
     walk_timeout: float = 90.0         # 一次走位最多花多久（秒）
-    walk_wait: float = 2.5             # 传送完等多久再开始走（等场景加载完）
     walk_speed: float = 13.0           # 按住 1 秒走几格（第一次的估计，之后会自己校准）
     walk_fix_y: bool = False           # 是否也校正 y（默认只管横坐标，y 不要求精度）
     # 卖垃圾（到碗子山黄金塔之后找「道具货郎」清背包）
     sell_wait: float = 60.0            # 等「自动售卖完成」的兜底上限（秒），认到提示就提前走
     sell_check_every: float = SELL_CHECK_DEFAULT  # 每几秒看一次左下角聊天框（秒，两趟共用）
-    auto_sell: bool = False            # 「回城传送」跑完后顺路把垃圾卖掉
     # 卖垃圾这条链路上顺手放的三个技能（用户约定 2026-12-04），键名都能改，
     # 写空字符串 = 这一步不按。
     sell_skill_junk: str = "Q"         # 点「挂完蜘蛛卖垃圾」之前放一次：仙体
@@ -153,26 +138,15 @@ class Config:
             )
         key = str(self.send_key or "").strip()
         self.send_key = (key.upper() if len(key) == 1 else key) or DEFAULT_KEY
-        self.npc_name = str(self.npc_name or "").strip() or DEFAULT_NPC
-        self.transfer_target = (
-            str(self.transfer_target or "").strip() or DEFAULT_TRANSFER
-        )
-        # 路线为空时退回「只用第一段」，老配置也能跑
-        self.route = _clean_route(self.route) or [
-            {"npc": self.npc_name, "target": self.transfer_target}
-        ]
-        self.route = _with_default_walks(self.route)
-        self.travel_wait = _clamp(self.travel_wait, 0.5, 20.0, 3.0)
+        self.home_point = _walk_pair(self.home_point) or list(HOME_POINT)
         self.ocr_threads = _int_range(self.ocr_threads, 1, 8, 2)
         self.ui_wait = _clamp(self.ui_wait, 0.2, 8.0, 0.7)
-        self.leg_wait = _clamp(self.leg_wait, 1.0, 20.0, 3.5)
         try:
             self.walk_tolerance = int(self.walk_tolerance)
         except (TypeError, ValueError):
             self.walk_tolerance = 6
         self.walk_tolerance = max(0, min(10, self.walk_tolerance))
         self.walk_timeout = _clamp(self.walk_timeout, 5.0, 300.0, 90.0)
-        self.walk_wait = _clamp(self.walk_wait, 0.5, 15.0, 2.5)
         self.walk_speed = _clamp(self.walk_speed, 3.0, 40.0, 13.0)
         self.sell_wait = _clamp(self.sell_wait, 5.0, 600.0, 60.0)
         self.sell_check_every = _clamp(
@@ -294,40 +268,6 @@ def _walk_pair(raw: object) -> list[int] | None:
     return [x, y]
 
 
-def _clean_route(raw: object) -> list[dict[str, object]]:
-    """把外面传进来的 route 洗成 [{"npc":..., "target":..., "walk": [x, y]?}]。"""
-    legs: list[dict[str, object]] = []
-    if isinstance(raw, (list, tuple)):
-        for item in raw:
-            if not isinstance(item, dict):
-                continue
-            npc = str(item.get("npc") or "").strip()
-            target = str(item.get("target") or "").strip()
-            if not (npc and target):
-                continue
-            leg: dict[str, object] = {"npc": npc, "target": target}
-            dest = _walk_pair(item.get("walk"))
-            if dest:
-                leg["walk"] = dest
-            legs.append(leg)
-    return legs
-
-
-def _with_default_walks(legs: list[dict[str, object]]) -> list[dict[str, object]]:
-    """老配置里没有 walk：对得上默认路线的那几段顺手补上，省得手改。"""
-    known = {
-        (str(item["npc"]), str(item["target"])): item.get("walk")
-        for item in DEFAULT_ROUTE
-    }
-    for leg in legs:
-        if "walk" in leg:
-            continue
-        dest = _walk_pair(known.get((str(leg["npc"]), str(leg["target"]))))
-        if dest:
-            leg["walk"] = dest
-    return legs
-
-
 def _clamp(value: object, low: float, high: float, fallback: float) -> float:
     try:
         number = float(value)  # type: ignore[arg-type]
@@ -377,16 +317,11 @@ def load() -> Config:
     cfg.keep_on_top = bool(data.get("keep_on_top", False))
     cfg.sort_desc = bool(data.get("sort_desc", False))
     cfg.send_key = str(data.get("send_key", cfg.send_key))
-    cfg.npc_name = str(data.get("npc_name", cfg.npc_name))
-    cfg.transfer_target = str(data.get("transfer_target", cfg.transfer_target))
-    cfg.route = _route_from(data, cfg.npc_name, cfg.transfer_target)
-    cfg.travel_wait = data.get("travel_wait", cfg.travel_wait)
+    cfg.home_point = data.get("home_point", cfg.home_point)
     cfg.ocr_threads = data.get("ocr_threads", cfg.ocr_threads)
     cfg.ui_wait = data.get("ui_wait", cfg.ui_wait)
-    cfg.leg_wait = data.get("leg_wait", cfg.leg_wait)
     cfg.walk_tolerance = data.get("walk_tolerance", cfg.walk_tolerance)
     cfg.walk_timeout = data.get("walk_timeout", cfg.walk_timeout)
-    cfg.walk_wait = data.get("walk_wait", cfg.walk_wait)
     cfg.walk_speed = data.get("walk_speed", cfg.walk_speed)
     cfg.walk_fix_y = bool(data.get("walk_fix_y", cfg.walk_fix_y))
     cfg.sell_wait = data.get("sell_wait", cfg.sell_wait)
@@ -400,7 +335,6 @@ def load() -> Config:
     cfg.death_press_wait = data.get("death_press_wait", cfg.death_press_wait)
     cfg.death_check_every = data.get("death_check_every", cfg.death_check_every)
     cfg.death_timeout = data.get("death_timeout", cfg.death_timeout)
-    cfg.auto_sell = bool(data.get("auto_sell", cfg.auto_sell))
     cfg.stele_point = data.get("stele_point", cfg.stele_point)
     cfg.stele_entry = data.get("stele_entry", cfg.stele_entry)
     cfg.stele_walk = data.get("stele_walk", cfg.stele_walk)
@@ -448,28 +382,6 @@ def _apply_runtime(cfg: Config) -> None:
         pass
 
 
-def _route_from(data: dict, npc: str, target: str) -> list[dict[str, object]]:
-    """读路线。
-
-    老版 config.json 里只有 npc_name / transfer_target，没有 route：这时把它当作
-    第一段，再把默认路线里剩下的段接上，升级后不用手动改配置。
-    """
-    legs = _clean_route(data.get("route"))
-    if legs:
-        return legs
-    legs = [
-        {
-            "npc": str(npc or DEFAULT_NPC).strip() or DEFAULT_NPC,
-            "target": str(target or DEFAULT_TRANSFER).strip() or DEFAULT_TRANSFER,
-        }
-    ]
-    seen = {leg["npc"] for leg in legs}
-    for leg in DEFAULT_ROUTE[1:]:
-        if leg["npc"] not in seen:
-            legs.append(dict(leg))
-    return legs
-
-
 def save(cfg: Config) -> bool:
     """原子写入，**保留 config.json 里本版本不认识的字段**。
 
@@ -491,8 +403,14 @@ def save(cfg: Config) -> bool:
             except (OSError, json.JSONDecodeError):
                 existing = {}
         # 已经废弃的键顺手清掉，免得老版本 / 手工配置留着误导人
-        # chain_delay_* 是 v1.28.0 撤掉的「延迟开跑」，老配置里还留着会自动清掉
-        for stale in ("stele_nudge_px", "chain_delay_enabled", "chain_delay_sec"):
+        # chain_delay_* 是 v1.28.0 撤掉的「延迟开跑」
+        # route / npc_name / transfer_target 等是 v1.31.0 删掉的「回城传送」
+        for stale in (
+            "stele_nudge_px",
+            "chain_delay_enabled", "chain_delay_sec",
+            "route", "npc_name", "transfer_target",
+            "travel_wait", "leg_wait", "walk_wait", "auto_sell",
+        ):
             existing.pop(stale, None)
         existing.update(asdict(cfg))
         with open(tmp, "w", encoding="utf-8") as fh:

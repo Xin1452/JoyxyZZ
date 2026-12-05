@@ -7,33 +7,13 @@
   "keep_on_top": false,
   "sort_desc": true,
   "send_key": "A",
-  "npc_name": "平顶山土地",
-  "transfer_target": "宝象国",
-  "route": [
-    {
-      "npc": "平顶山土地",
-      "target": "宝象国"
-    },
-    {
-      "npc": "宝象国土地",
-      "target": "碗子山黄金塔",
-      "walk": [
-        114,
-        30
-      ]
-    }
-  ],
-  "travel_wait": 3.0,
   "ui_wait": 0.7,
-  "leg_wait": 3.5,
   "walk_tolerance": 6,
   "walk_timeout": 90.0,
-  "walk_wait": 2.5,
   "walk_speed": 13.0,
   "walk_fix_y": false,
   "sell_wait": 60.0,
   "sell_check_every": 10.0,
-  "auto_sell": false,
   "stele_point": [
     0.208,
     0.595
@@ -79,6 +59,10 @@
   "death_press_wait": 3.0,
   "death_check_every": 5.0,
   "death_timeout": 120.0,
+  "home_point": [
+    114,
+    30
+  ],
   "ocr_threads": 2,
   "grab_print_only": false
 }

@@ -54,8 +54,8 @@
 <div class="wrap">
 
 <header>
-  <h1>使用说明<span class="badge">v1.30.0</span></h1>
-  <div class="sub">草球伴侣进程监控 · 最后更新 2026-12-04</div>
+  <h1>使用说明<span class="badge">v1.31.0</span></h1>
+  <div class="sub">草球伴侣进程监控 · 最后更新 2026-12-05</div>
 </header>
 
 <p>这个工具做两件事：<strong>看</strong>——有几个草球伴侣在跑、每个角色在哪张图什么坐标；
@@ -127,7 +127,8 @@
 <p><strong>死亡回城（不再按土地符回城）：</strong>点「停止」之后，程序会按<code>自杀键</code>（默认 <code>S</code>）
 3 次（每 3 秒一次）把角色弄死，然后<strong>每 5 秒看一次死亡弹窗</strong>；一出现就点「去与阎王谈判」→
 阎王殿 → 右键阎王 → 「复活到主城」，复活在主城后走位到 (114, 30) 接着卖垃圾。
-<strong>整条流程不再按 <code>A</code>（土地符）</strong>，也不再跑平顶山 / 宝象国那几段传送。</p>
+<strong>整条流程不再按 <code>A</code>（土地符）</strong>；平顶山 / 宝象国那几段土地公传送
+在 v1.31.0 已整段删除，复活后只走一小段到 <code>home_point</code>（默认 114, 30）就开始卖垃圾。</p>
 <ul>
   <li>自杀键在界面上改；<strong>多久查一次</strong>用第二行的 <code>等死每 [5] 秒查一次死亡</code>（2~60 秒）。</li>
   <li>按几次、每次隔几秒、最多等多久在 <code>config.json</code>：<code>death_times</code>（默认 3）、
@@ -181,7 +182,7 @@
 python main.py --check              只打印检出结果，不用提权
 python main.py --map Mad2           读一次某个角色的地图坐标
 python main.py --chain Mad2         跑完整套 zz清垃圾
-python main.py --chain Mad2 tower   只跑指定几段（travel/sell/stele/spider/tower）
+python main.py --chain Mad2 tower   只跑指定几段（death/sell/stele/spider/tower）
 python main.py --tower Mad2 3 30    跑到第 3 层再横移 30 格</code></pre>
 
 <h2>十、关于作者与捐赠</h2>

@@ -68,7 +68,7 @@
 <div class="wrap">
 
 <header>
-  <h1>zz清垃圾 流程说明<span class="badge">v1.29.0</span></h1>
+  <h1>zz清垃圾 流程说明<span class="badge">v1.31.0</span></h1>
   <div class="sub">草球伴侣进程监控 · 最后更新 2026-12-05 · 全程需要管理员权限</div>
 </header>
 
@@ -116,13 +116,14 @@
   </tr>
   <tr>
     <td class="k">④</td>
-    <td><b>死亡回城</b> —— 不再按土地符 <code>A</code> 回城，也不再跑「平顶山 → 宝象国 → 碗子山」那几段传送
+    <td><b>死亡回城</b> —— 不再按土地符 <code>A</code> 回城。原来「平顶山 → 宝象国 → 碗子山」
+      那几段土地公传送在 v1.31.0 已<b>整段删除</b>，复活后只剩一段走位
       <table>
         <tr><th>顺序</th><th>动作</th><th>默认</th></tr>
         <tr><td class="lv">1</td><td>释放<b>自杀键</b> 3 次，每 3 秒一次 —— 让角色掉血死掉</td><td><code>S</code></td></tr>
         <tr><td class="lv">2</td><td>每 5 秒看一次画面，等「去与阎王谈判」那个弹窗出现</td><td>5 秒</td></tr>
         <tr><td class="lv">3</td><td>点「<b>去与阎王谈判</b>」→ 阎王殿 → <b>右键阎王</b> → 点窗口第一行「<b>复活到主城</b>」</td><td>—</td></tr>
-        <tr><td class="lv">4</td><td>复活在碗子山黄金塔的土地公旁边 → 走位到 (114, 30)</td><td>—</td></tr>
+        <tr><td class="lv">4</td><td>复活在碗子山黄金塔的土地公旁边 → 走位到 (114, 30)（<code>home_point</code>）</td><td>—</td></tr>
       </table>
       <div class="why">两个数在界面上就能改：第一行「自杀 [S]」输入框（键名）、第二行
       「等死每 [5] 秒查一次死亡」（轮询间隔，2~60 秒）。按几次（默认 3 次）、每次隔几秒（默认 3 秒）、

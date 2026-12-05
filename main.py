@@ -7,14 +7,13 @@
     python main.py --buttons    只探测窗口与「显示/隐藏」按钮位置，不点击
     python main.py --map Mad2   命令行读一次地图（不给角色名就读第一个面板）
     python main.py --key Mad2 C 命令行给某个角色发一次按键（省略按键则用配置里的）
-    python main.py --travel Mad2 命令行跑一次完整路线（回城 → 两段传送 → 走位）
     python main.py --walk Mad2 114 30  命令行按住方向键走到 (114, 30)
     python main.py --sell Mad2   命令行在碗子山黄金塔卖垃圾（含仙体Q/莲花咒F/蜘蛛药W；聊天框认到「售卖完成」就走）
     python main.py --stele Mad2  命令行先走到 (35,24) 且 x≤35 → 0~30 找石碑 → 塞信纸 → 进秘道
     python main.py --spider Mad2 命令行进屋 → 跳上平台 → 走到 73 → 按「上」换地图
     python main.py --tower Mad2 3 30 命令行在蜘蛛洞六跑到第 3 层再往旁边挪 30 格
     python main.py --chain Mad2 命令行跑完整一条龙（起步记层数，最后跑回那层 → 点开始 → 点隐藏）
-    python main.py --chain Mad2 tower 只跑指定几段（调试用：death/travel/sell/stele/spider/tower）
+    python main.py --chain Mad2 tower 只跑指定几段（调试用：death/sell/stele/spider/tower）
     python main.py --no-elevate 不提权（只看数量时用，点不动按钮）
 
 轮询（每 N 分钟自动跑一次一条龙）只在图形界面里，用工具栏的「轮询」开关 +
@@ -268,54 +267,6 @@ def _cli_walk() -> int:
     return 0 if ok else 1
 
 
-def _cli_travel() -> int:
-    """命令行跑一次回城传送：python main.py --travel Mad2"""
-    from app import config, travel
-
-    cfg = config.load()
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    who = args[0] if args else ""
-
-    panel = _pick_panel(who)
-    if panel is None:
-        return 1
-
-    runner = travel.TravelRunner(lambda: list(cfg.target_names))
-    runner.start(panel.pid, {
-        "key": cfg.send_key,
-        "route": [dict(x) for x in cfg.route],
-        "travel_wait": cfg.travel_wait,
-        "ui_wait": cfg.ui_wait,
-        "leg_wait": cfg.leg_wait,
-        "walk_tolerance": cfg.walk_tolerance,
-        "walk_timeout": cfg.walk_timeout,
-        "walk_wait": cfg.walk_wait,
-        "walk_speed": cfg.walk_speed,
-        "walk_fix_y": cfg.walk_fix_y,
-        "sell": cfg.auto_sell,
-        "sell_wait": cfg.sell_wait,
-        "sell_check_every": cfg.sell_check_every,
-        "sell_skill_junk": cfg.sell_skill_junk,
-        "sell_skill_equip": cfg.sell_skill_equip,
-        "sell_skill_after": cfg.sell_skill_after,
-        "retries": cfg.retry_times,
-    })
-    code = 0
-    while True:
-        done = False
-        for kind, payload in runner.drain():
-            print(f"[{kind}] {payload}")
-            if kind == "error":
-                code = 1
-            if kind == "done":
-                done = True
-        if done:
-            return code
-        import time
-
-        time.sleep(0.2)
-
-
 def _cli_sell() -> int:
     """命令行找道具货郎卖垃圾：python main.py --sell Mad2"""
     from app import config, sell
@@ -548,8 +499,6 @@ def main() -> int:
         return _cli_map()
     if "--key" in sys.argv:
         return _cli_key()
-    if "--travel" in sys.argv:
-        return _cli_travel()
     if "--walk" in sys.argv:
         return _cli_walk()
     if "--sell" in sys.argv:
