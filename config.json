@@ -74,5 +74,10 @@
   "sell_skill_equip": "F",
   "sell_skill_after": "W",
   "sell_mount_key": "D",
+  "death_key": "S",
+  "death_times": 3,
+  "death_press_wait": 3.0,
+  "death_check_every": 5.0,
+  "death_timeout": 120.0,
   "grab_print_only": false
 }

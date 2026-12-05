@@ -14,7 +14,7 @@
     python main.py --spider Mad2 命令行进屋 → 跳上平台 → 走到 73 → 按「上」换地图
     python main.py --tower Mad2 3 30 命令行在蜘蛛洞六跑到第 3 层再往旁边挪 30 格
     python main.py --chain Mad2 命令行跑完整一条龙（起步记层数，最后跑回那层 → 点开始 → 点隐藏）
-    python main.py --chain Mad2 tower 只跑指定几段（调试用：travel/sell/stele/spider/tower）
+    python main.py --chain Mad2 tower 只跑指定几段（调试用：death/travel/sell/stele/spider/tower）
     python main.py --no-elevate 不提权（只看数量时用，点不动按钮）
 
 轮询（每 N 分钟自动跑一次一条龙）只在图形界面里，用工具栏的「轮询」开关 +

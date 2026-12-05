@@ -155,7 +155,7 @@ def probe_death(
     if panel is False:
         return False
     if panel is None:
-        emit("log", f"{who}：抓不到画面，先按回城键试试（真死了后面会重试到这一步）")
+        emit("log", f"{who}：抓不到画面，先按「还活着」处理（下一轮再判）")
         return False
 
     blocks: list[locate.Block] = []
@@ -163,7 +163,7 @@ def probe_death(
         try:
             blocks, _ = _blocks(hwnd, DEATH_ROI)
         except Exception as exc:  # noqa: BLE001
-            emit("log", f"{who}：{exc}，先按回城键试试")
+            emit("log", f"{who}：{exc}，先按「还活着」处理（下一轮再判）")
             return False
         if _has_death(blocks):
             emit(
@@ -191,7 +191,8 @@ def run(
 ) -> vision.MapInfo | None:
     """从「躺着」走到「复活在主城」。
 
-    成功时返回落地后的地图信息（travel 用它决定跳过哪几段传送）；
+    成功时返回落地后的地图信息（deathreturn 用它记日志、并带着它走位；
+    travel 老路径还会用它决定跳过哪几段传送）；
     失败时返回 None，并且已经发过 error 让上层重试这一段。
     """
     tries = max(1, min(5, int(retries or 1)))

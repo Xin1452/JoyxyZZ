@@ -1,4 +1,4 @@
-"""完整一条龙：显示窗口 → 记下起步层数 → 停止挂机 → 回城 / 卖垃圾 / 石碑 /
+"""完整一条龙：显示窗口 → 记下起步层数 → 停止挂机 → 死亡回城 / 卖垃圾 / 石碑 /
 蜘蛛之屋 → 回到蜘蛛洞六后跑回起步那一层 → 点「开始」恢复挂机 → 点「隐藏」收起窗口。
 
 用户约定（2026-12-03）：起步时**先点「显示」把游戏窗口叫出来，趁角色还在挂机
@@ -6,8 +6,16 @@
 最后：等一趟流程跑完、重新回到蜘蛛洞六时，就以它为「跑楼层」的目标层数，跑回
 原来那层再开挂机，而不是用界面上选的层数。
 
-为什么要先读层再停挂机：挂机停在洞里第几层是这一趟想回到的位置，一旦点了停止、
-后面又回城传送，角色早就不在洞里了，那时候再读就没意义了。
+用户约定（2026-12-05）：**层数每个角色只读一次**，读到就进 `_floors` 缓存；
+后面接着轮询几轮、再点一次「zz清垃圾」都沿用缓存，不再重读（死亡回城之后角色
+是复活在主城的，那时读 Y 只有主城坐标）。
+
+为什么要在停挂机之前读：挂机停在洞里第几层就是这一趟想回到的位置，一旦点了停止、
+角色就不在洞里了。
+
+用户约定（2026-12-05）：④ 从「回城传送（按 A 土地符）」换成**死亡回城** ——
+按自杀键把角色弄死，等死亡弹窗，再从阎王殿复活到主城，然后走位到 (114, 30)。
+见 `deathreturn.py`；老的 travel 段只在命令行里单独调试用，不在默认流程里。
 
 实现上不改动各段流程：chain 自己跑在后台线程里，按顺序创建各段的 Runner，
 用 start() 启动、轮询 drain() 转发日志、等它发 done 再进下一段。各段内部都会调
@@ -37,9 +45,10 @@ import threading
 import time
 from typing import Callable
 
-from . import automation, gamewindow, mouse, vision, walk
+from . import automation, config, gamewindow, mouse, vision, walk
 from . import sell as sell_mod
 from . import tower as tower_mod
+from .deathreturn import DeathRunner
 from .sell import SellRunner
 from .spider import SpiderRunner
 from .stele import SteleRunner
@@ -48,8 +57,15 @@ from .travel import TravelRunner
 
 Emit = Callable[[str, object], None]
 
-ALL_STAGES: tuple[str, ...] = ("travel", "sell", "stele", "spider", "tower")
+# 「死亡回城」取代了原来的「回城传送」④（用户约定 2026-12-05）：
+# 死了就按自杀键 → 等死亡弹窗 → 阎王殿复活到主城，**不再按土地符 A**。
+# travel 段还留着（命令行 `--chain Mad2 travel` 可以单独调试），只是不在默认流程里。
+ALL_STAGES: tuple[str, ...] = (
+    "death", "travel", "sell", "stele", "spider", "tower",
+)
+DEFAULT_STAGES: tuple[str, ...] = ("death", "sell", "stele", "spider", "tower")
 STAGE_LABELS: dict[str, str] = {
+    "death": "死亡回城",
     "travel": "回城传送",
     "sell": "卖垃圾",
     "stele": "石碑",
@@ -190,6 +206,12 @@ def options_from_config(cfg, who: str, stages=None) -> dict[str, object]:
         "sell_skill_equip": cfg.sell_skill_equip,
         "sell_skill_after": cfg.sell_skill_after,
         "sell_mount_key": cfg.sell_mount_key,
+        # 死亡回城：自杀键 / 次数 / 间隔 / 等死轮询 / 超时
+        "death_key": cfg.death_key,
+        "death_times": cfg.death_times,
+        "death_press_wait": cfg.death_press_wait,
+        "death_check_every": cfg.death_check_every,
+        "death_timeout": cfg.death_timeout,
         "stele_point": list(cfg.stele_point),
         "stele_entry": list(cfg.stele_entry),
         "stele_walk": list(cfg.stele_walk),
@@ -234,6 +256,11 @@ class ChainRunner:
         self._targets: list[tuple[int, str]] = []
         self._opts_factory: Callable[[str], dict[str, object]] = lambda _who: {}
         self._progress: tuple[int, int] = (0, 0)
+        # 起步层数缓存：用户名 → 第几层。用户约定（2026-12-05）：
+        # 只在第一次跑到这个角色时读一次（那会儿它还在挂机位置，Y 才准），
+        # 之后无论接着轮询几轮、还是再点一次「zz清垃圾」，都沿用这个数、不再重读。
+        # 因为死亡回城之后角色是复活在主城的，那时读 Y 只会读到主城的坐标。
+        self._floors: dict[str, int] = {}
 
     @property
     def running(self) -> bool:
@@ -394,9 +421,9 @@ class ChainRunner:
         raw_stages = opts.get("stages")
         if isinstance(raw_stages, str):
             raw_stages = [raw_stages]
-        stages = [s for s in (raw_stages or ALL_STAGES) if s in ALL_STAGES]
+        stages = [s for s in (raw_stages or DEFAULT_STAGES) if s in ALL_STAGES]
         if not stages:
-            stages = list(ALL_STAGES)
+            stages = list(DEFAULT_STAGES)
         total = len(stages)
         self._emit(
             "action",
@@ -419,8 +446,25 @@ class ChainRunner:
         # 输入桌面是不是 Default、相机 A 是不是全黑、相机 B 拍到的是什么。
         self._probe_and_report(hwnd, who)
 
-        # ② 趁角色还在挂机位置，读 Y 判断起步在第几层
-        level = read_start_floor(hwnd, who, self._gate, self._emit)
+        # ② 起步层数：每个角色只读一次，之后一直沿用（不再重读）。
+        #    必须趁「还挂在挂机位置」时读 —— 死亡回城之后角色在复活点，读 Y 没意义。
+        remembered = self._floors.get(who)
+        if remembered is not None:
+            level: int | None = remembered
+            self._emit(
+                "log",
+                f"{who}：沿用上次记住的第 {level} 层（不重新读坐标，"
+                "角色这会儿可能已经不在挂机位置了）",
+            )
+        else:
+            level = read_start_floor(hwnd, who, self._gate, self._emit)
+            if level is not None:
+                self._floors[who] = level
+                self._emit(
+                    "action",
+                    f"{who}：记住这一趟的起步层数 = 第 {level} 层"
+                    "（以后每趟都用它，不再重读）",
+                )
         if self._stop.is_set():
             return False
 
@@ -532,6 +576,8 @@ class ChainRunner:
 
     def _make_runner(self, stage: str):
         getter = self._targets_getter
+        if stage == "death":
+            return DeathRunner(getter, window_timeout=self.window_timeout)
         if stage == "travel":
             return TravelRunner(getter, window_timeout=self.window_timeout)
         if stage == "sell":
@@ -553,7 +599,25 @@ class ChainRunner:
             # 段内动作（收窗等）的重试次数跟段级重试保持一致
             "retries": opts.get("retry_times", 5),
         }
-        if stage == "travel":
+        if stage == "death":
+            base.update({
+                "death_key": opts.get("death_key", config.DEATH_KEY_DEFAULT),
+                "death_times": opts.get("death_times", config.DEATH_TIMES),
+                "death_press_wait": opts.get(
+                    "death_press_wait", config.DEATH_PRESS_WAIT
+                ),
+                "death_check_every": opts.get(
+                    "death_check_every", config.DEATH_CHECK_DEFAULT
+                ),
+                "death_timeout": opts.get("death_timeout", config.DEATH_TIMEOUT),
+                # 复活后要走到的位置 = 路线上最后一段的 walk（默认 (114, 30)）
+                "anchor": _last_walk(opts.get("route")),
+                "walk_tolerance": opts.get("walk_tolerance", 6),
+                "walk_timeout": opts.get("walk_timeout", 90.0),
+                "walk_speed": opts.get("walk_speed", 13.0),
+                "walk_fix_y": opts.get("walk_fix_y", False),
+            })
+        elif stage == "travel":
             base.update({
                 "key": opts.get("key", "A"),
                 "route": [dict(leg) for leg in (opts.get("route") or [])],

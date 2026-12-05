@@ -448,6 +448,9 @@ class App(tk.Tk):
         self._skill_entry(skill_box, "莲花咒", "sell_skill_equip")
         self._skill_entry(skill_box, "蜘蛛药", "sell_skill_after")
         self._skill_entry(skill_box, "坐骑", "sell_mount_key")
+        # 死亡回城用的自杀键（用户约定 2026-12-05）：zz清垃圾 / 轮询不再按土地符回城，
+        # 点「停止」之后按这个键把角色弄死，等死亡弹窗出来再走阎王殿复活。
+        self._skill_entry(skill_box, "自杀", "death_key")
 
         self.btn_key = self._button(bar, f"发送按键 {self.cfg.send_key}", self._send_key)
 
@@ -564,6 +567,35 @@ class App(tk.Tk):
             font=(self._family, 9),
         ).pack(side="left", padx=(self.px(4), 0))
 
+        # 死亡回城：按完自杀键之后，每隔几秒看一次死亡弹窗（用户约定 2026-12-05）
+        death_box = tk.Frame(opt_box, bg=theme.BG)
+        death_box.pack(side="left", padx=(self.px(18), 0))
+        tk.Label(
+            death_box, text="等死每", bg=theme.BG, fg=theme.MUTED,
+            font=(self._family, 9),
+        ).pack(side="left", padx=(0, self.px(4)))
+        self.death_check_var = tk.StringVar(
+            value=self._fmt_sec(self.cfg.death_check_every)
+        )
+        self.death_check_spin = tk.Spinbox(
+            death_box, from_=config.DEATH_CHECK_MIN, to=config.DEATH_CHECK_MAX,
+            increment=1, width=4, justify="center",
+            textvariable=self.death_check_var,
+            command=self._on_death_check_every,
+            bg=theme.SURFACE_2, fg=theme.TEXT, buttonbackground=theme.SURFACE_2,
+            bd=0, highlightthickness=1, highlightbackground=theme.BORDER,
+            highlightcolor=theme.GREEN, font=(self._mono, 9),
+            disabledbackground=theme.SURFACE_2, disabledforeground=theme.DIM,
+            readonlybackground=theme.SURFACE_2, wrap=True,
+        )
+        self.death_check_spin.pack(side="left", ipady=self.px(4))
+        self.death_check_spin.bind("<Return>", self._on_death_check_every)
+        self.death_check_spin.bind("<FocusOut>", self._on_death_check_every)
+        tk.Label(
+            death_box, text="秒查一次死亡", bg=theme.BG, fg=theme.MUTED,
+            font=(self._family, 9),
+        ).pack(side="left", padx=(self.px(4), 0))
+
     @staticmethod
     def _fmt_sec(value: float) -> str:
         """秒数显示：整数就不带小数点（10 而不是 10.0），有小数才保留一位。"""
@@ -593,6 +625,22 @@ class App(tk.Tk):
             f"卖垃圾看聊天框的间隔改为每 {self._fmt_sec(value)} 秒一次"
             "（卖蜘蛛垃圾和卖装备共用这一档）",
             "off",
+        )
+
+    def _on_death_check_every(self, _event=None) -> None:
+        """死亡回城的「等死轮询」间隔改了：夹到 2~60 秒写回配置。"""
+        try:
+            value = float(self.death_check_var.get())
+        except (TypeError, ValueError):
+            value = self.cfg.death_check_every
+        value = max(config.DEATH_CHECK_MIN, min(config.DEATH_CHECK_MAX, value))
+        self.death_check_var.set(self._fmt_sec(value))
+        if abs(value - self.cfg.death_check_every) < 1e-6:
+            return
+        self.cfg.death_check_every = value
+        config.save(self.cfg)
+        self._log(
+            f"死亡回城改成每 {self._fmt_sec(value)} 秒看一次死亡弹窗", "off",
         )
 
     def _skill_entry(self, parent: tk.Misc, caption: str, field_name: str) -> None:
@@ -643,6 +691,7 @@ class App(tk.Tk):
             "sell_skill_equip": "莲花咒",
             "sell_skill_after": "蜘蛛药",
             "sell_mount_key": "坐骑",
+            "death_key": "自杀",
         }.get(field_name, field_name)
         self._log(f"{label}的按键已改为 {value or '（不按）'}", "on")
 

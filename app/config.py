@@ -25,6 +25,16 @@ SELL_CHECK_MIN = 2.0
 SELL_CHECK_MAX = 60.0
 SELL_CHECK_DEFAULT = 10.0
 
+# 死亡回城（v1.29.0，用户约定 2026-12-05）：不再按土地符回城，改成
+# 「按自杀键把角色弄死 → 等死亡弹窗 → 阎王殿复活到主城」。
+DEATH_KEY_DEFAULT = "S"      # 自杀键，界面上可改
+DEATH_TIMES = 3              # 一共按几次（用户实测 3 次必死）
+DEATH_PRESS_WAIT = 3.0       # 每次之间隔几秒
+DEATH_CHECK_MIN = 2.0
+DEATH_CHECK_MAX = 60.0
+DEATH_CHECK_DEFAULT = 5.0    # 每隔几秒看一次有没有死，界面上可改
+DEATH_TIMEOUT = 120.0        # 最多等多久，超时就判这一步失败
+
 # 「回城传送」这条链路要认的三处文字，换地图时按需改
 DEFAULT_NPC = "平顶山土地"
 DEFAULT_TRANSFER = "宝象国"
@@ -65,6 +75,13 @@ class Config:
         default_factory=lambda: [dict(x) for x in DEFAULT_ROUTE]
     )
     travel_wait: float = 3.0           # 按回城键后等多久再找 NPC（秒）
+    # 死亡回城（v1.29.0）：点「显示」→ 点「停止」之后，先按自杀键把角色弄死，
+    # 等死亡弹窗出现就走阎王殿复活到主城；**不再按土地符 A 回城**。
+    death_key: str = DEATH_KEY_DEFAULT  # 自杀键，写空 = 不按（那就永远等不到死，别这么配）
+    death_times: int = DEATH_TIMES      # 一共按几次
+    death_press_wait: float = DEATH_PRESS_WAIT   # 每次之间隔几秒
+    death_check_every: float = DEATH_CHECK_DEFAULT  # 每隔几秒看一次死没死
+    death_timeout: float = DEATH_TIMEOUT           # 最多等多久（秒）
     ui_wait: float = 0.7               # 每次点击后等弹窗出来（秒）
     leg_wait: float = 3.5              # 上一段传送完、等场景加载好再做下一段（秒）
     # 走位（按住方向键到指定坐标）
@@ -162,6 +179,21 @@ class Config:
         self.sell_skill_equip = _skill_key(self.sell_skill_equip, "F")
         self.sell_skill_after = _skill_key(self.sell_skill_after, "W")
         self.sell_mount_key = _skill_key(self.sell_mount_key, "D")
+        # 死亡回城：自杀键 + 按几次 / 隔几秒 / 查多勤 / 等多久
+        self.death_key = _skill_key(self.death_key, DEATH_KEY_DEFAULT)
+        try:
+            self.death_times = int(self.death_times)
+        except (TypeError, ValueError):
+            self.death_times = DEATH_TIMES
+        self.death_times = max(1, min(10, self.death_times))
+        self.death_press_wait = _clamp(
+            self.death_press_wait, 0.5, 15.0, DEATH_PRESS_WAIT
+        )
+        self.death_check_every = _clamp(
+            self.death_check_every, DEATH_CHECK_MIN, DEATH_CHECK_MAX,
+            DEATH_CHECK_DEFAULT,
+        )
+        self.death_timeout = _clamp(self.death_timeout, 10.0, 600.0, DEATH_TIMEOUT)
         self.stele_point = _point_pair(self.stele_point) or [0.208, 0.595]
         self.stele_entry = _walk_pair(self.stele_entry) or [35, 24]
         self.stele_walk = _walk_pair(self.stele_walk) or [25, 26]
@@ -349,6 +381,11 @@ def load() -> Config:
     cfg.sell_skill_equip = data.get("sell_skill_equip", cfg.sell_skill_equip)
     cfg.sell_skill_after = data.get("sell_skill_after", cfg.sell_skill_after)
     cfg.sell_mount_key = data.get("sell_mount_key", cfg.sell_mount_key)
+    cfg.death_key = data.get("death_key", cfg.death_key)
+    cfg.death_times = data.get("death_times", cfg.death_times)
+    cfg.death_press_wait = data.get("death_press_wait", cfg.death_press_wait)
+    cfg.death_check_every = data.get("death_check_every", cfg.death_check_every)
+    cfg.death_timeout = data.get("death_timeout", cfg.death_timeout)
     cfg.auto_sell = bool(data.get("auto_sell", cfg.auto_sell))
     cfg.stele_point = data.get("stele_point", cfg.stele_point)
     cfg.stele_entry = data.get("stele_entry", cfg.stele_entry)
