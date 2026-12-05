@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ctypes
 import re
+import threading
 import time
 import unicodedata
 from ctypes import wintypes as w
@@ -596,17 +597,50 @@ def _gray_to_rgb_bytes(gray: list[int], cw: int, ch: int) -> bytes:
 _rapid = None
 _win_engine = None
 
+# onnxruntime 的会话不是线程安全的：读地图线程和传送线程同时推理会用同一份
+# session state 互相踩（轻则认错字，重则直接崩）。所有 OCR 调用统一走这一把锁。
+# 放在这里而不是 locate.py，是因为 vision 自己的 _ocr_rapid（读地图栏那种
+# 纯识别）以前**没上锁**，正好和 locate.ocr_blocks 撞在一起。
+OCR_LOCK = threading.Lock()
+_engine_lock = threading.Lock()
+
+# 单次推理用几个核。实测（6 物理核、游戏五开、CPU 已占 74%）：
+#   1 线程 5323ms / 2 线程 2850ms / 4 线程 3012ms / 6 线程 2770ms（818x647 全幅）
+# 2 线程已经跑满收益，再多只是白占游戏的核 —— 小图推理的瓶颈是线程同步不是算力。
+OCR_THREADS = 2
+
+
+def set_ocr_threads(n: int) -> None:
+    """改推理线程数（下一次取引擎时生效）。夹在 1~8，解析不了就回默认 2。"""
+    global OCR_THREADS, _rapid
+    try:
+        value = int(n)
+    except (TypeError, ValueError):
+        value = OCR_THREADS
+    value = max(1, min(8, value))
+    if value == OCR_THREADS:
+        return
+    with _engine_lock:
+        OCR_THREADS = value
+        _rapid = None   # 旧会话是按旧线程数建的，丢掉重建
+
 
 def _rapid_engine():
     global _rapid
     if _rapid is not None:
         return _rapid
-    try:
-        from rapidocr_onnxruntime import RapidOCR
-    except Exception:  # noqa: BLE001
-        return None
-    _rapid = RapidOCR()
-    return _rapid
+    with _engine_lock:
+        if _rapid is not None:      # 等锁的这会儿别人可能已经建好了
+            return _rapid
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+        except Exception:  # noqa: BLE001
+            return None
+        try:
+            _rapid = RapidOCR(intra_op_num_threads=OCR_THREADS)
+        except Exception:  # noqa: BLE001  老版本不认这个参数，退回默认
+            _rapid = RapidOCR()
+        return _rapid
 
 
 def _windows_engine():
@@ -649,7 +683,8 @@ def _ocr_rapid(gray: list[int], cw: int, ch: int, scale: int = 2) -> str:
         import cv2
 
         arr = cv2.resize(arr, (cw * scale, ch * scale), interpolation=cv2.INTER_NEAREST)
-    result, _ = engine(arr, use_det=False, use_cls=False, use_rec=True)
+    with OCR_LOCK:   # 读地图线程会和其他 OCR 撞车，必须串行
+        result, _ = engine(arr, use_det=False, use_cls=False, use_rec=True)
     if not result:
         return ""
     parts: list[str] = []

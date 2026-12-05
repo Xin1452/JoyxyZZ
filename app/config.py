@@ -84,6 +84,9 @@ class Config:
     death_timeout: float = DEATH_TIMEOUT           # 最多等多久（秒）
     ui_wait: float = 0.7               # 每次点击后等弹窗出来（秒）
     leg_wait: float = 3.5              # 上一段传送完、等场景加载好再做下一段（秒）
+    # OCR 推理线程数（v1.30.0）。实测 1 线程慢一倍，2 线程已跑满收益，
+    # 再多只是和正在五开的游戏抢核，所以默认 2。
+    ocr_threads: int = 2
     # 走位（按住方向键到指定坐标）
     walk_tolerance: int = 6            # 坐标误差多少格内算到了（x 落在 65~120 都算对）
     walk_timeout: float = 90.0         # 一次走位最多花多久（秒）
@@ -160,6 +163,7 @@ class Config:
         ]
         self.route = _with_default_walks(self.route)
         self.travel_wait = _clamp(self.travel_wait, 0.5, 20.0, 3.0)
+        self.ocr_threads = _int_range(self.ocr_threads, 1, 8, 2)
         self.ui_wait = _clamp(self.ui_wait, 0.2, 8.0, 0.7)
         self.leg_wait = _clamp(self.leg_wait, 1.0, 20.0, 3.5)
         try:
@@ -334,6 +338,15 @@ def _clamp(value: object, low: float, high: float, fallback: float) -> float:
     return round(min(high, max(low, number)), 2)
 
 
+def _int_range(value: object, low: int, high: int, fallback: int) -> int:
+    """把配置里的整数夹到 [low, high]；解析不了就给 fallback。"""
+    try:
+        number = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return fallback
+    return max(low, min(high, number))
+
+
 # ---------------------------------------------------------------- 读写
 
 
@@ -368,6 +381,7 @@ def load() -> Config:
     cfg.transfer_target = str(data.get("transfer_target", cfg.transfer_target))
     cfg.route = _route_from(data, cfg.npc_name, cfg.transfer_target)
     cfg.travel_wait = data.get("travel_wait", cfg.travel_wait)
+    cfg.ocr_threads = data.get("ocr_threads", cfg.ocr_threads)
     cfg.ui_wait = data.get("ui_wait", cfg.ui_wait)
     cfg.leg_wait = data.get("leg_wait", cfg.leg_wait)
     cfg.walk_tolerance = data.get("walk_tolerance", cfg.walk_tolerance)
@@ -414,7 +428,24 @@ def load() -> Config:
         "poll_interval_min", cfg.poll_interval_min
     )
     cfg.grab_print_only = bool(data.get("grab_print_only", cfg.grab_print_only))
-    return cfg.sanitize()
+    cfg = cfg.sanitize()
+    _apply_runtime(cfg)
+    return cfg
+
+
+def _apply_runtime(cfg: Config) -> None:
+    """把只在内存里生效的设置推给对应模块（不落盘、也不回写配置）。
+
+    目前只有 OCR 线程数：每个入口（界面 / 命令行）都会走 load()，在这里应用
+    一次就够，省得每个入口各写一遍。import 放在函数里是为了避免 config 与
+    vision 在模块级互相拖累。
+    """
+    try:
+        from . import vision
+
+        vision.set_ocr_threads(cfg.ocr_threads)
+    except Exception:  # noqa: BLE001  OCR 组件缺失时也不该让读配置失败
+        pass
 
 
 def _route_from(data: dict, npc: str, target: str) -> list[dict[str, object]]:

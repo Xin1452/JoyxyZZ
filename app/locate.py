@@ -22,7 +22,9 @@ from . import keypress, vision
 
 # RapidOCR 的会话不是按线程隔离的，两个线程同时推理会互相踩，
 # 这里串行化（读地图线程和传送线程可能同时跑）。
-_ocr_lock = threading.Lock()
+# 锁本体在 vision 里 —— 它自己的纯识别路径（_ocr_rapid）也要用同一把，
+# 否则两把锁等于没锁。
+_ocr_lock = vision.OCR_LOCK
 
 # 抓图前必须保证窗口真的在最上面：
 #   PrintWindow 对 DirectDraw 窗口在非前台时拿到的是全黑，
@@ -210,6 +212,10 @@ def find(
     """
     deadline = time.monotonic() + max(0.5, timeout)
     size = (0, 0)
+    # 画面一个像素都没变时，上一次认出来的结果就是不认的正确答案 —— 直接复用，
+    # 省掉一整次检测+识别（全幅 2.5~3.5 秒）。等弹窗时这一步最值钱。
+    seen: int | None = None
+    blocks: list[Block] = []
     while True:
         if stop is not None and stop.is_set():
             return None, size
@@ -225,22 +231,119 @@ def find(
                 time.sleep(0.25)
                 if not keypress.on_top_of_screen(hwnd):
                     raise RuntimeError(FRONT_LOST)
-            time.sleep(0.1)  # 刚切到前台时画面还没合成完
+                time.sleep(0.1)  # 刚把窗口叫到前台，画面还没合成完
         try:
             cw, ch, data = vision.capture_for_text(hwnd)
             size = (cw, ch)
         except Exception:  # noqa: BLE001
             cw, ch, data = 0, 0, b""
         if cw:
+            digest = hash(data)
+            if digest != seen:
+                seen = digest
+                blocks = ocr_blocks(cw, ch, data, roi)
             block = pick(
-                ocr_blocks(cw, ch, data, roi),
-                keyword, exact, exclude, prefer, prefer_exact,
+                blocks, keyword, exact, exclude, prefer, prefer_exact,
             )
             if block is not None:
                 return block, size
         if time.monotonic() >= deadline:
             return None, size
         time.sleep(max(0.15, interval))
+
+
+# ---------------------------------------------------------------- 只认几行字
+
+# 聊天框那种「一行行等距横排」的界面不需要版面检测：
+# 实测 556x156 的聊天区，检测 1832ms、纯识别 79ms —— 检测占了整次 OCR 的七成。
+# 所以先用像素把文字行切出来，再逐行「纯识别」，只要检测那一步的三分之一。
+WARM_R, WARM_G = 150, 130      # 黄字：红高、绿中、蓝低
+WHITE = 210                    # 白字：三个通道都很亮
+LINE_MIN_H = 7                 # 行高不足这么多像素的当噪点（那条「一」）
+LINE_GAP = 2                   # 上下相隔几行以内算同一行
+
+
+def _ink_mask(arr):
+    """亮且暖的像素（聊天框里黄字/白字都算），返回 bool 数组。"""
+    import numpy as np
+
+    b = arr[:, :, 0].astype(np.int16)
+    g = arr[:, :, 1].astype(np.int16)
+    r = arr[:, :, 2].astype(np.int16)
+    warm = (r > WARM_R) & (g > WARM_G) & (b < 140) & (r - b > 50)
+    white = (r > WHITE) & (g > WHITE) & (b > 200)
+    return np.asarray(warm | white)
+
+
+def ocr_text_lines(
+    width: int,
+    height: int,
+    data: bytes,
+    roi: tuple[float, float, float, float],
+    max_lines: int = 3,
+) -> list[Block] | None:
+    """只读 roi 里**最下面几行横排文字**（不做版面检测）。
+
+    返回 None 表示「像素没找到像文字的行」—— 这时调用方该退回 `ocr_blocks`
+    老老实实检测一遍，避免因为配色判断失手而漏读。
+    """
+    engine = vision._rapid_engine()
+    if engine is None:
+        return None
+
+    import cv2
+    import numpy as np
+
+    arr = np.frombuffer(data, dtype=np.uint8).reshape(height, width, 4)[:, :, :3]
+    x0, y0, x1, y1 = roi
+    px0 = max(0, min(width - 1, int(width * x0)))
+    py0 = max(0, min(height - 1, int(height * y0)))
+    px1 = max(px0 + 2, min(width, int(width * x1)))
+    py1 = max(py0 + 2, min(height, int(height * y1)))
+    crop = np.ascontiguousarray(arr[py0:py1, px0:px1])
+    ch, cw = crop.shape[:2]
+    if cw < 8 or ch < 8:
+        return None
+
+    ink = _ink_mask(crop)
+    # 只拿左半边判行：右边是立绘和滚动条，颜色也暖，会把整片都算成字
+    rows = np.where(ink[:, : int(cw * 0.55)].sum(axis=1) >= 6)[0]
+    if rows.size == 0:
+        return None
+
+    bands: list[tuple[int, int]] = []
+    start = prev = int(rows[0])
+    for value in rows[1:]:
+        value = int(value)
+        if value - prev > LINE_GAP:
+            bands.append((start, prev))
+            start = value
+        prev = value
+    bands.append((start, prev))
+    bands = [(a, b) for a, b in bands if b - a >= LINE_MIN_H][-max(0, max_lines):]
+    if not bands:
+        return None
+
+    crops = [crop[max(0, a - 3): min(ch, b + 4), :] for a, b in bands]
+    with _ocr_lock:
+        result, _ = engine.text_rec(crops)
+
+    blocks: list[Block] = []
+    for (a, _b), item in zip(bands, result or []):
+        text = str(item[0]) if isinstance(item, (list, tuple)) and item else ""
+        if not text.strip():
+            continue
+        blocks.append(
+            Block(
+                text=text,
+                score=float(item[1]) if len(item) > 1 else 0.0,
+                left=px0,
+                top=py0 + a,
+                right=px1,
+                bottom=py0 + _b,
+            )
+        )
+    return blocks or None
 
 
 def describe(blocks: list[Block], limit: int = 12) -> str:

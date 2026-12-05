@@ -54,7 +54,7 @@
 <div class="wrap">
 
 <header>
-  <h1>使用说明<span class="badge">v1.27.0</span></h1>
+  <h1>使用说明<span class="badge">v1.30.0</span></h1>
   <div class="sub">草球伴侣进程监控 · 最后更新 2026-12-04</div>
 </header>
 
@@ -139,9 +139,12 @@
 卖蜘蛛垃圾、卖装备这<strong>两趟共用同一个 x</strong>，改一处两趟都变，不用分别设。</p>
 <ul>
   <li>默认 10 秒，范围 <strong>2~60 秒</strong>，回车或点别处生效，写进 <code>config.json</code> 的 <code>sell_check_every</code>。</li>
-  <li>调小 = 更快发现「售卖完成」，但每看一次都要截一次图跑一次 OCR（实测约 3.3 秒），
-    设得比 3 秒还小只是在连轴转，不会更快。</li>
+  <li>调小 = 更快发现「售卖完成」，但每看一次都要截一次图跑一次 OCR。
+    v1.30.0 起一次约 1 秒（原来是 3 秒出头），而且画面没变化时直接复用上次结果、
+    一次都不跑，所以 2~5 秒这一档现在是有效的。</li>
   <li>认不到提示也不会卡死：最多等 <code>sell_wait</code>（默认 60 秒）就按兜底往下走。</li>
+  <li>OCR 用几个核写进 <code>config.json</code> 的 <code>ocr_threads</code>，默认 2；
+    不懂就别改，调大只会和游戏抢 CPU。</li>
 </ul>
 
 <h2>六、定时跑（轮询）</h2>

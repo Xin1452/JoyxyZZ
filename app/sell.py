@@ -128,6 +128,9 @@ CONFIRM_EXCLUDE = ("要开始", "看清楚", "传送", "花费", "吗", "逐个"
 # RapidOCR 灰度识别置信度 0.99，不用额外做图像增强。
 CHAT_ROI = (0.01, 0.70, 0.68, 0.94)
 CHAT_TAIL_LINES = 3      # 只认最新这几行：聊天框会留着上一趟/上一轮的完成提示
+# 认过的聊天框：整帧像素指纹 -> (归一文本, 原文)。画面一模一样时直接命中，
+# 一次 OCR 都不用做。只保留最近几帧，多开时几个角色轮流也不会撑大。
+_CHAT_MEMO: dict[int, tuple[str, str]] = {}
 # 每几秒看一次聊天框：默认 10 秒，user 可在界面上改（config.sell_check_every）。
 # 卖蜘蛛垃圾、卖装备这两趟**共用这一档**，不再各写一个常量。
 CHECK_EVERY = config.SELL_CHECK_DEFAULT
@@ -204,12 +207,17 @@ def _find_line(
     """在画面里找菜单中的那一行（几个候选写法，命中哪个算哪个）。"""
     deadline = time.monotonic() + max(0.6, timeout)
     size: tuple[int, int] = (0, 0)
+    seen: int | None = None
+    blocks: list[locate.Block] = []
     while True:
         if stop.is_set():
             return None, size
         cw, ch, data = _shot(hwnd)
         size = (cw, ch)
-        blocks = locate.ocr_blocks(cw, ch, data, LINE_ROI)
+        digest = hash(data)
+        if digest != seen:      # 画面没变就别重认，等下一帧
+            seen = digest
+            blocks = locate.ocr_blocks(cw, ch, data, LINE_ROI)
         for keyword in keywords:
             block = locate.pick(
                 blocks, keyword, exclude=LINE_EXCLUDE, prefer="top",
@@ -324,7 +332,18 @@ def _esc(
             return False
         mouse.park(hwnd)
 
-        # 系统菜单只有认字能发现；顺带把这一帧的字留着做失败时的排查信息
+        # 先看像素：窗口已经收掉了就直接收工，**一秒 OCR 都不用花**。
+        # 顺序反过来（先认字再判像素）是以前的做法：ESC 成功收掉窗口这种最常见的
+        # 情况，本来几十毫秒就能确认，却要先赔上一次整屏识别（实测 2.5~3.5 秒）。
+        try:
+            still = _state(hwnd)[0]
+        except Exception:  # noqa: BLE001  抓图偶发失败，当作还开着、走慢路径
+            still = True
+        if not still:
+            emit("log", f"{who}：窗口已收起")
+            return True
+
+        # 还开着：只有认字才能分辨「系统菜单（要点返回游戏画面）」还是别的窗口
         detail = ""
         try:
             joined, blocks, size = _read(hwnd)
@@ -339,7 +358,6 @@ def _esc(
         except Exception:  # noqa: BLE001  认字失败不终止，交给下面的像素复判
             pass
 
-        # 关键：窗口收没收掉，以像素法为准，不再靠整屏 OCR 里的字样
         try:
             still = _state(hwnd)[0]
         except Exception:  # noqa: BLE001
@@ -659,11 +677,42 @@ def _chat_text(cw: int, ch: int, data: bytes) -> tuple[str, str]:
     只取最下面 `CHAT_TAIL_LINES` 行：完成提示是刚刷出来的新消息，总在底部；
     上一趟 / 上一轮留下的同款提示早被顶上去了，取全部行会误判成这次完成。
     抽成纯函数是为了能拿一帧现成的截图离线验证，不用真的开游戏。
+
+    两处提速（v1.30.0）：
+
+    1. **画面没变就不重认**。轮询里大多数时候聊天框是静止的（没新消息），
+       整帧像素一字节都没变，那上一次认出来的结果就是这次的结果 —— 直接命中
+       缓存，整轮 OCR 都不用做。
+    2. **像素找行 + 逐行纯识别**。聊天框是等距横排文字，不需要版面检测；
+       实测同一帧「检测+识别 2631ms」对「找行后逐行识别 1114ms」，
+       且认出来的字一致。找不到行时退回原来的整段识别，不影响正确性。
     """
-    blocks = locate.ocr_blocks(cw, ch, data, CHAT_ROI)
-    tail = sorted(blocks, key=lambda b: (b.top, b.left))[-CHAT_TAIL_LINES:]
-    text = " ".join(locate.normalize(b.text) for b in tail)
-    raw = " / ".join(b.text for b in tail)
+    if not cw:
+        return "", ""
+    digest = hash(data)
+    hit = _CHAT_MEMO.get(digest)
+    if hit is not None:
+        return hit
+
+    text, raw = _chat_read(cw, ch, data)
+    if len(_CHAT_MEMO) >= 8:      # 只在轮询里用，几帧的容量就够
+        _CHAT_MEMO.clear()
+    _CHAT_MEMO[digest] = (text, raw)
+    return text, raw
+
+
+def _chat_read(cw: int, ch: int, data: bytes) -> tuple[str, str]:
+    """真正去认一帧：先走「像素找行」，不行再整段检测。"""
+    blocks = None
+    try:
+        blocks = locate.ocr_text_lines(cw, ch, data, CHAT_ROI, CHAT_TAIL_LINES)
+    except Exception:  # noqa: BLE001  快路径出任何问题都退回慢路径
+        blocks = None
+    if blocks is None:
+        blocks = locate.ocr_blocks(cw, ch, data, CHAT_ROI)
+        blocks = sorted(blocks, key=lambda b: (b.top, b.left))[-CHAT_TAIL_LINES:]
+    text = " ".join(locate.normalize(b.text) for b in blocks)
+    raw = " / ".join(b.text for b in blocks)
     return text, raw
 
 
