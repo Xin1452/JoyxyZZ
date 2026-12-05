@@ -293,7 +293,7 @@ class TravelRunner:
             # 带着走开，它靠这个坐标自己判断要不要先走回来
             if not sell.run(hwnd, who, self._stop, self._emit, {
                 "sell_wait": opts.get("sell_wait", 60.0),
-                "sell_check_every": opts.get("sell_check_every", 10.0),
+                "sell_check_every": opts.get("sell_check_every", sell.CHECK_EVERY),
                 "skill_junk": opts.get("sell_skill_junk", "Q"),
                 "skill_equip": opts.get("sell_skill_equip", "F"),
                 "skill_after": opts.get("sell_skill_after", "W"),

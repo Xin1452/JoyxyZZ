@@ -17,9 +17,14 @@
 状态按坐骑键容易被吃掉；而且后面三段（石碑 / 进屋 / 跑楼层）都要走路，早点
 骑上能省时间。
 
-两趟原先各干等 60 秒，现在改成**每 10 秒看一眼左下角聊天框**：游戏把完成提示
+两趟原先各干等 60 秒，现在改成**每隔一段时间看一眼左下角聊天框**：游戏把完成提示
 打出来就立刻进下一步，不用把 60 秒耗完；`sell_wait` 退成兜底上限 —— 万一聊天框
 的字没认出来，仍旧等满这个时间再往下走，不会把流程卡死。
+
+这个间隔（用户约定 2026-12-05）**卖蜘蛛垃圾和卖装备共用同一个 x**，默认 10 秒，
+在界面上「卖垃圾每 [x] 秒看聊天框」里直接改，存进 `config.json` 的
+`sell_check_every`（可填 2~60 秒）。下限取 2 秒是因为单次聊天框 OCR 实测约 3.3 秒，
+再小也是白转。
 
 用户约定（2026-12-03）：完成提示**不需要完整 / 精确匹配，只要聊天框里出现那几个
 字就算完成**（OCR 认成「系统: 自动售卖装备完成! 」也能过，标点、空格、"系统"前缀
@@ -46,8 +51,8 @@ import time
 from typing import Callable
 
 from . import (
-    automation, detect, gamewindow, keypress, locate, mouse, routecache, vision,
-    walk,
+    automation, config, detect, gamewindow, keypress, locate, mouse, routecache,
+    vision, walk,
 )
 
 Emit = Callable[[str, object], None]
@@ -123,7 +128,9 @@ CONFIRM_EXCLUDE = ("要开始", "看清楚", "传送", "花费", "吗", "逐个"
 # RapidOCR 灰度识别置信度 0.99，不用额外做图像增强。
 CHAT_ROI = (0.01, 0.70, 0.68, 0.94)
 CHAT_TAIL_LINES = 3      # 只认最新这几行：聊天框会留着上一趟/上一轮的完成提示
-CHECK_EVERY = 10.0       # 每 10 秒看一次聊天框（秒）
+# 每几秒看一次聊天框：默认 10 秒，user 可在界面上改（config.sell_check_every）。
+# 卖蜘蛛垃圾、卖装备这两趟**共用这一档**，不再各写一个常量。
+CHECK_EVERY = config.SELL_CHECK_DEFAULT
 # 聊天框里的完成提示：**只要包含这几个字就算**，不做整行精确匹配。
 # 两趟天然互斥：「自动售卖完成」里没有连续的「售卖装备完成」，
 # 「自动售卖装备完成」里也没有连续的「售卖完成」（中间隔着「装备」二字）。

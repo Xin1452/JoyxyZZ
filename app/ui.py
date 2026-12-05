@@ -528,12 +528,18 @@ class App(tk.Tk):
         )
         self.poll_hint.grid(row=1, column=2, sticky="w", pady=(self.px(8), 0))
 
+        # 第二行右边这几个「参数框」统一塞进 opt_box 里横着排。
+        # 直接各自 grid 到 bar 的话，列宽会被第一行的技能框撑开，两个框之间
+        # 会空出一大段（第一行「坐骑」那一格有 300 多像素宽），看着像掉了控件。
+        opt_box = tk.Frame(bar, bg=theme.BG)
+        opt_box.grid(row=1, column=3, sticky="w", padx=(self.px(14), 0),
+                     pady=(self.px(8), 0))
+
         # 延迟开跑：勾上之后点「zz清垃圾」先干等 N 秒再动手。
         # 用户约定（2026-12-04）：他要趁这几秒去锁屏，用来看锁屏之后到底是
         # 鼠标键盘失效、还是只有 OCR 拿不到画面。默认不勾，不影响正常使用。
-        delay_box = tk.Frame(bar, bg=theme.BG)
-        delay_box.grid(row=1, column=3, sticky="w", padx=(self.px(14), 0),
-                       pady=(self.px(8), 0))
+        delay_box = tk.Frame(opt_box, bg=theme.BG)
+        delay_box.pack(side="left")
         self.delay_var = tk.BooleanVar(value=self.cfg.chain_delay_enabled)
         self.chk_delay = tk.Checkbutton(
             delay_box, text="延迟", variable=self.delay_var,
@@ -562,6 +568,68 @@ class App(tk.Tk):
             delay_box, text="秒后执行", bg=theme.BG, fg=theme.MUTED,
             font=(self._family, 9),
         ).pack(side="left", padx=(self.px(4), 0))
+
+        # 卖垃圾看聊天框的间隔：卖蜘蛛垃圾、卖装备这**两趟共用**这一个数。
+        # 用户约定（2026-12-05）：不要写死在代码里，界面上直接改，默认 10 秒。
+        # 太小没意义 —— 单次聊天框 OCR 实测约 3.3 秒，设得比它还小只会连轴转。
+        sell_box = tk.Frame(opt_box, bg=theme.BG)
+        sell_box.pack(side="left", padx=(self.px(18), 0))
+        tk.Label(
+            sell_box, text="卖垃圾每", bg=theme.BG, fg=theme.MUTED,
+            font=(self._family, 9),
+        ).pack(side="left", padx=(0, self.px(4)))
+        self.sell_check_var = tk.StringVar(
+            value=self._fmt_sec(self.cfg.sell_check_every)
+        )
+        self.sell_check_spin = tk.Spinbox(
+            sell_box, from_=config.SELL_CHECK_MIN, to=config.SELL_CHECK_MAX,
+            increment=1, width=4, justify="center",
+            textvariable=self.sell_check_var, command=self._on_sell_check_every,
+            bg=theme.SURFACE_2, fg=theme.TEXT, buttonbackground=theme.SURFACE_2,
+            bd=0, highlightthickness=1, highlightbackground=theme.BORDER,
+            highlightcolor=theme.GREEN, font=(self._mono, 9),
+            disabledbackground=theme.SURFACE_2, disabledforeground=theme.DIM,
+            readonlybackground=theme.SURFACE_2, wrap=True,
+        )
+        self.sell_check_spin.pack(side="left", ipady=self.px(4))
+        # 手动敲数字也要生效，不用等点按钮
+        self.sell_check_spin.bind("<Return>", self._on_sell_check_every)
+        self.sell_check_spin.bind("<FocusOut>", self._on_sell_check_every)
+        tk.Label(
+            sell_box, text="秒看聊天框", bg=theme.BG, fg=theme.MUTED,
+            font=(self._family, 9),
+        ).pack(side="left", padx=(self.px(4), 0))
+
+    @staticmethod
+    def _fmt_sec(value: float) -> str:
+        """秒数显示：整数就不带小数点（10 而不是 10.0），有小数才保留一位。"""
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return "10"
+        return str(int(number)) if abs(number - int(number)) < 1e-6 else f"{number:g}"
+
+    def _on_sell_check_every(self, _event=None) -> None:
+        """卖垃圾看聊天框的间隔改了：夹到 2~60 秒写回配置。
+
+        用户约定（2026-12-05）：卖蜘蛛垃圾和卖装备两趟**共用同一个 x**，
+        每次看聊天框都等这么久；认到完成提示就提前进下一步，不会傻等。
+        """
+        try:
+            value = float(self.sell_check_var.get())
+        except (TypeError, ValueError):
+            value = self.cfg.sell_check_every
+        value = max(config.SELL_CHECK_MIN, min(config.SELL_CHECK_MAX, value))
+        self.sell_check_var.set(self._fmt_sec(value))
+        if abs(value - self.cfg.sell_check_every) < 1e-6:
+            return
+        self.cfg.sell_check_every = value
+        config.save(self.cfg)
+        self._log(
+            f"卖垃圾看聊天框的间隔改为每 {self._fmt_sec(value)} 秒一次"
+            "（卖蜘蛛垃圾和卖装备共用这一档）",
+            "off",
+        )
 
     def _on_delay_toggle(self) -> None:
         """勾 / 取消「延迟 N 秒后执行」，立刻写进配置。"""

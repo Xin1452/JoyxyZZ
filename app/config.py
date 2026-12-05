@@ -19,6 +19,12 @@ POLL_MIN = 1                 # 最少 1 分钟（调试时够用）
 POLL_MAX = 1440              # 最多 24 小时
 POLL_DEFAULT = 60            # 默认 60 分钟 = 1 小时
 
+# 卖垃圾看左下角聊天框的间隔（用户约定 2026-12-05：界面上可改，两趟共用）
+# 下限 2 秒：单次聊天框 OCR 实测约 3.3 秒，设得比这更小只会连轴转、白占 CPU。
+SELL_CHECK_MIN = 2.0
+SELL_CHECK_MAX = 60.0
+SELL_CHECK_DEFAULT = 10.0
+
 # 「回城传送」这条链路要认的三处文字，换地图时按需改
 DEFAULT_NPC = "平顶山土地"
 DEFAULT_TRANSFER = "宝象国"
@@ -69,7 +75,7 @@ class Config:
     walk_fix_y: bool = False           # 是否也校正 y（默认只管横坐标，y 不要求精度）
     # 卖垃圾（到碗子山黄金塔之后找「道具货郎」清背包）
     sell_wait: float = 60.0            # 等「自动售卖完成」的兜底上限（秒），认到提示就提前走
-    sell_check_every: float = 10.0     # 每几秒看一次左下角聊天框（秒）
+    sell_check_every: float = SELL_CHECK_DEFAULT  # 每几秒看一次左下角聊天框（秒，两趟共用）
     auto_sell: bool = False            # 「回城传送」跑完后顺路把垃圾卖掉
     # 卖垃圾这条链路上顺手放的三个技能（用户约定 2026-12-04），键名都能改，
     # 写空字符串 = 这一步不按。
@@ -153,7 +159,9 @@ class Config:
         self.walk_wait = _clamp(self.walk_wait, 0.5, 15.0, 2.5)
         self.walk_speed = _clamp(self.walk_speed, 3.0, 40.0, 13.0)
         self.sell_wait = _clamp(self.sell_wait, 5.0, 600.0, 60.0)
-        self.sell_check_every = _clamp(self.sell_check_every, 2.0, 60.0, 10.0)
+        self.sell_check_every = _clamp(
+            self.sell_check_every, SELL_CHECK_MIN, SELL_CHECK_MAX, SELL_CHECK_DEFAULT
+        )
         # 三个技能键：允许写成空（= 不按），其余按「单字母大写 / 具名键大写」规整
         self.sell_skill_junk = _skill_key(self.sell_skill_junk, "Q")
         self.sell_skill_equip = _skill_key(self.sell_skill_equip, "F")

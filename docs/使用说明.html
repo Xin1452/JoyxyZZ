@@ -82,7 +82,9 @@
   <tr><td class="k">表格</td><td>角色名、地图、坐标、PID、内存、线程、启动时间、路径。点表头排序，双击一行打开它的文件夹</td></tr>
   <tr><td class="k">第一行按钮</td><td><code>zz清垃圾</code>（绿色）、<code>暂停 / 继续</code>、<code>停止</code>，
     右边三个输入框是卖垃圾时顺带放的技能：<code>仙体 [Q]</code>、<code>莲花咒 [F]</code>、<code>蜘蛛药 [W]</code></td></tr>
-  <tr><td class="k">第二行</td><td><code>轮询：关/开</code>、<code>每 [60] 分钟</code>、右边「距下次 mm:ss」倒计时</td></tr>
+  <tr><td class="k">第二行</td><td><code>轮询：关/开</code>、<code>每 [60] 分钟</code>、右边「距下次 mm:ss」倒计时；
+    <code>延迟 [10] 秒后执行</code>；
+    <code>卖垃圾每 [10] 秒看聊天框</code>（卖蜘蛛垃圾和卖装备<strong>共用</strong>这一档，2~60 秒，回车或点别处生效）</td></tr>
   <tr><td class="k">下方日志</td><td>每一步都带时间戳，红字是错误、绿字是完成；同样的内容也写进 <code>zz.log</code></td></tr>
 </table>
 
@@ -111,7 +113,7 @@
 </table>
 <p>某个角色跑失败时，它自己的挂机不会恢复，但程序会接着跑下一个角色，最后汇总「成功几个、失败几个」。</p>
 
-<h2>五、四个顺带键</h2>
+<h2>五、四个顺带键与卖垃圾检测间隔</h2>
 <p>第一行右边四个输入框，就是卖垃圾这一段顺带按的键：<code>仙体</code>（卖蜘蛛垃圾前）、
 <code>莲花咒</code>（卖装备前）、<code>蜘蛛药</code>（卖完装备后）、<code>坐骑</code>（还原角色显示之后，
 后面三段都要走路，骑着跑）。</p>
@@ -119,6 +121,15 @@
   <li>改完<strong>按回车</strong>或点别处就生效，同时写进 <code>config.json</code>，下次打开还是这个键。</li>
   <li>支持单字母、数字、<code>SPACE</code>、<code>F1</code>~<code>F12</code>、方向键这类写法。</li>
   <li><strong>留空 = 这一步不按。</strong>认不出的写法会还原成原来的键，并在日志里报一句。</li>
+</ul>
+
+<p><strong>卖垃圾多久看一次聊天框：</strong>第二行右边那个 <code>卖垃圾每 [10] 秒看聊天框</code> 就是它。
+卖蜘蛛垃圾、卖装备这<strong>两趟共用同一个 x</strong>，改一处两趟都变，不用分别设。</p>
+<ul>
+  <li>默认 10 秒，范围 <strong>2~60 秒</strong>，回车或点别处生效，写进 <code>config.json</code> 的 <code>sell_check_every</code>。</li>
+  <li>调小 = 更快发现「售卖完成」，但每看一次都要截一次图跑一次 OCR（实测约 3.3 秒），
+    设得比 3 秒还小只是在连轴转，不会更快。</li>
+  <li>认不到提示也不会卡死：最多等 <code>sell_wait</code>（默认 60 秒）就按兜底往下走。</li>
 </ul>
 
 <h2>六、定时跑（轮询）</h2>

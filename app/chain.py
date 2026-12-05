@@ -580,6 +580,8 @@ class ChainRunner:
                 # 卖垃圾单独作为一段，日志更清楚，也不受 auto_sell 开关影响
                 "sell": False,
                 # 顺路卖垃圾（auto_sell）时要用的几个键也带上
+                "sell_wait": opts.get("sell_wait", 60.0),
+                "sell_check_every": opts.get("sell_check_every", sell_mod.CHECK_EVERY),
                 "sell_skill_junk": opts.get("sell_skill_junk", "Q"),
                 "sell_skill_equip": opts.get("sell_skill_equip", "F"),
                 "sell_skill_after": opts.get("sell_skill_after", "W"),
@@ -589,7 +591,7 @@ class ChainRunner:
             base.update({
                 "ui_wait": opts.get("ui_wait", 0.7),
                 "sell_wait": opts.get("sell_wait", 60.0),
-                "sell_check_every": opts.get("sell_check_every", 10.0),
+                "sell_check_every": opts.get("sell_check_every", sell_mod.CHECK_EVERY),
                 # 三个技能键：仙体 / 莲花咒 / 吃蜘蛛药
                 "skill_junk": opts.get("sell_skill_junk", "Q"),
                 "skill_equip": opts.get("sell_skill_equip", "F"),
