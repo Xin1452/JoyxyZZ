@@ -102,7 +102,10 @@ def _read(
     按「上」传送之后，草球伴侣经常把游戏窗口又收起来（IsWindowVisible=False），
     这时抓出来是黑图、OCR 什么都认不到。所以读不到就点一下「显示」再读一次。
     """
-    cur = walk.read_coords(hwnd, tries=tries, expect_map=MAP_NAME)
+    cur = walk.read_coords(
+        hwnd, tries=tries, expect_map=MAP_NAME,
+        note=(lambda why: emit("log", f"{who}：{why}")) if emit else None,
+    )
     if cur is not None:
         return cur
     if panel is None or stop is None or emit is None:
@@ -112,7 +115,10 @@ def _read(
 
     emit("log", f"{who}：窗口被收起来了，点一下「显示」再读坐标")
     sell.gamewindow.ensure_shown(who, panel.button, stop, emit, 8.0)
-    return walk.read_coords(hwnd, tries=tries, expect_map=MAP_NAME)
+    return walk.read_coords(
+        hwnd, tries=tries, expect_map=MAP_NAME,
+        note=lambda why: emit("log", f"{who}：{why}"),
+    )
 
 
 def _map_name(hwnd: int) -> str:

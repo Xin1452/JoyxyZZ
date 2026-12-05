@@ -19,7 +19,7 @@ import threading
 import time
 from typing import Callable
 
-from . import keypress, mouse, routecache, sell, walk
+from . import keypress, locate, mouse, routecache, sell, walk
 
 Emit = Callable[[str, object], None]
 
@@ -136,9 +136,14 @@ def _map_name(hwnd: int) -> str:
 
 
 def _left_room(hwnd: int) -> bool:
-    """地图名已经不是「蜘蛛之屋」= 已经传送到新地图了。"""
+    """地图名已经不是「蜘蛛之屋」= 已经传送到新地图了。
+
+    名字按 locate.same_map() 比，不要求一字不差：这几个字被认成半个错字
+    是常态（实测「蜘蛛洞六」会被认成「期间六」），硬比对会让人明明已经离开、
+    却一直以为还没进屋。
+    """
     name = _map_name(hwnd)
-    return bool(name) and MAP_NAME not in name
+    return bool(name) and not locate.same_map(name, MAP_NAME)
 
 
 def _wait_map_change(
@@ -348,7 +353,7 @@ def run(
 
     # 已经进了新地图（上一轮跑过）：别再往回折腾
     name = _map_name(hwnd)
-    if name and MAP_NAME not in name:
+    if name and not locate.same_map(name, MAP_NAME):
         emit(
             "action",
             f"{who}：已经不在「{MAP_NAME}」了（现在在「{name}」），不用再进屋",

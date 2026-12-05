@@ -13,8 +13,12 @@
 压到 ≤35，避免把刚走到位的角色又拉回右边。
 
 站位一变，画面就跟着平移，固定点自然对上石碑；所以「点不到」的正确反应是
-让角色走，而不是把鼠标往左挪 10 像素。原来那套 10px 细扫 + 一圈比例偏移
-候选点已经删掉，现在每档只在固定点反复按几次（应付点击偶尔没被游戏接住）。
+让角色走，而不是把鼠标往左挪 10 像素。原来那套 10px 细扫已经删掉。
+
+用户约定（2026-12-05）：固定点的**高度**要按实测重新标（原来点的是石碑下方的
+石台），而且相机随角色 y 上下平移，石碑在屏幕上会上下飘几十像素，所以每档不再
+是「同一点连按几次」，而是**同一点上下几个高度各点一次**（`PROBE_DY`），
+点开之后记住真正有效的那个高度，后面正式塞信纸都用它。
 
     右键石碑 →「石碑上的裂缝」→ 第一次还要点「接受」
     再右键石碑 →「石碑上的裂缝」→ 窗口里出现「你将信纸塞到缝中」「妖界书信 1/1」
@@ -36,8 +40,16 @@ Emit = Callable[[str, object], None]
 
 MAP_NAME = "碗子山黄金塔"
 
-# 石碑中下部（画面比例）。实测 818x647 下点在 (170, 385)，右键一次就出菜单。
-STELE_PT = (0.208, 0.595)
+# 石碑**刻字面板中部**（画面比例）。2026-12-05 按 800x600 截图重新标定：
+# 石碑面板横向约 115~215px、纵向约 170~345px，中点 (165, 258) → (0.206, 0.430)。
+# 旧值 0.595 点在了石碑下方的石台/台阶上（比面板低 100 多像素），右键当然没反应。
+STELE_PT = (0.210, 0.455)
+
+# 固定点在**上下几个高度**各试一次（画面比例偏移）。相机跟着角色走，角色 y 差
+# 几格、站位不同，石碑在屏幕上就上下飘几十像素；只认一个高度很容易一整档都点空
+# （2026-12-05 那次 5 次全点在石碑下方）。所以把「同一点连按 5 次」改成
+# 「同一点上下 5 个高度各按一次」，耗时不变、容错大一圈。
+PROBE_DY = (0.0, -0.06, 0.06, -0.12, 0.12)
 # 站位：用户给的横坐标范围是 0~30。默认取 25，往左 10/20 格后是 15/5，
 # 三档都还落在 0~30 内；再往左会走出地图（x<0）就停。y 不管。
 WALK_TARGET = (25, 26)
@@ -128,6 +140,20 @@ def _click_block(
     return True
 
 
+def _probe_points(
+    point: tuple[float, float], tries: int
+) -> list[tuple[float, float]]:
+    """固定点 + 上下几个高度，凑够 `tries` 个候选点（用完就循环）。"""
+    n = max(1, int(tries or 1))
+    out: list[tuple[float, float]] = []
+    for dy in PROBE_DY:
+        y = min(0.92, max(0.10, point[1] + dy))
+        out.append((point[0], y))
+    while len(out) < n:
+        out.append(out[len(out) % len(PROBE_DY)])
+    return out[:n]
+
+
 def _open_menu(
     hwnd: int,
     who: str,
@@ -136,15 +162,15 @@ def _open_menu(
     point: tuple[float, float],
     timeout: float = 1.6,
     retries: int = 5,
-) -> tuple[int, int] | None:
-    """在石碑固定点右键，直到「石碑」菜单真的弹出来；返回截图尺寸。
+) -> tuple[tuple[int, int], tuple[float, float]] | None:
+    """在石碑固定点附近右键，直到「石碑」菜单真的弹出来。
 
-    用户约定：**不做像素级扫描**。点不到石碑时由上层 `_find_stele_spot`
-    移动角色换站位，这里只在同一个点上反复按，最多 `retries` 次（应付
-    游戏偶尔没接住那一下右键）。这一档找不到不报 error，交给档位循环统一判断。
+    返回 (截图尺寸, 真正点开菜单的那个点)。用户约定：**不做像素级扫描**，
+    只在这个点、以及它上下几个高度上试（`PROBE_DY`）。点不到石碑时由上层
+    `_find_stele_spot` 移动角色换站位；这一档失败不报 error，交给档位循环判断。
     """
-    tries = max(1, int(retries or 1))
-    for attempt in range(1, tries + 1):
+    points = _probe_points(point, retries)
+    for attempt, (px, py) in enumerate(points, 1):
         if stop.is_set():
             return None
         try:
@@ -155,7 +181,7 @@ def _open_menu(
             if stop.wait(1.0):
                 return None
             continue
-        cx, cy = point[0] * cw, point[1] * ch
+        cx, cy = px * cw, py * ch
         ok, how = mouse.click(hwnd, cw, ch, cx, cy, "right", restore=False)
         if not ok:
             emit("error", f"{who}：{how}")
@@ -164,7 +190,17 @@ def _open_menu(
         if attempt == 1:
             emit("action", f"{who}：右键点石碑 ({cx:.0f}, {cy:.0f})")
         else:
-            emit("log", f"{who}：固定点没反应，第 {attempt}/{tries} 次再点一次")
+            dy = py - point[1]
+            hint = "换同一高度"
+            if dy < -0.005:
+                hint = f"往上试一档（{py:.2f} 屏高）"
+            elif dy > 0.005:
+                hint = f"往下试一档（{py:.2f} 屏高）"
+            emit(
+                "log",
+                f"{who}：这个高度没点到石碑，{hint}再点一次"
+                f"（第 {attempt}/{len(points)} 次）",
+            )
 
         # 先数像素看窗口出来没有（几十毫秒），出来了再认字确认是哪块石碑
         opened = False
@@ -182,7 +218,7 @@ def _open_menu(
         line, size = _find_crack(hwnd, stop, timeout=2.5)
         if line is not None:
             emit("log", f"{who}：石碑菜单已弹出（认到「{line.text}」）")
-            return size
+            return size, (px, py)
 
         # 弹出来的是别的窗口（不小心点到别的东西了）：先关掉，再试下一个位置
         emit("log", f"{who}：弹出的是别的窗口，先关掉")
@@ -214,10 +250,13 @@ def _ensure_entry(
     最多 3 轮。读不到坐标先切一次前台重读，还读不到就报错停下，不闭着眼睛走位。
     """
     def _read() -> tuple[int, int] | None:
-        got = walk.read_coords(hwnd, tries=3, expect_map=MAP_NAME)
+        def _note(why: str) -> None:
+            emit("log", f"{who}：{why}")
+
+        got = walk.read_coords(hwnd, tries=3, expect_map=MAP_NAME, note=_note)
         if got is None:
             walk.ensure_front(hwnd)
-            got = walk.read_coords(hwnd, tries=3, expect_map=MAP_NAME)
+            got = walk.read_coords(hwnd, tries=3, expect_map=MAP_NAME, note=_note)
         return got
 
     for round_no in range(1, 4):
@@ -272,7 +311,10 @@ def _walk_to_x(
     tolerance: int = WALK_CLOSE,
 ) -> bool:
     """把角色的横坐标收到 want_x 附近（y 不管）。用真实方向键走位。"""
-    cur = walk.read_coords(hwnd, expect_map=MAP_NAME, tries=2)
+    def _note(why: str) -> None:
+        emit("log", f"{who}：{why}")
+
+    cur = walk.read_coords(hwnd, expect_map=MAP_NAME, tries=2, note=_note)
     if cur is not None and abs(cur[0] - want_x) <= tolerance:
         emit("log", f"{who}：已经站在 ({cur[0]}, {cur[1]})，不用再挪")
         return True
@@ -286,7 +328,7 @@ def _walk_to_x(
     if walk.last_speed() >= 3.0:
         routecache.set_walk_speed(walk.last_speed())
     if not arrived:
-        now = walk.read_coords(hwnd, expect_map=MAP_NAME, tries=2)
+        now = walk.read_coords(hwnd, expect_map=MAP_NAME, tries=2, note=_note)
         if now is None or abs(now[0] - want_x) > WALK_TOLERANCE:
             emit("error", f"{who}：没走到横坐标 {want_x} 附近，先停下")
             return False
@@ -297,28 +339,29 @@ def _walk_to_x(
 def _probe_stele(
     hwnd: int, who: str, stop: threading.Event, emit: Emit,
     point: tuple[float, float], retries: int = 5,
-) -> bool:
-    """在当前站位试一次右键：能弹出石碑菜单就把窗口收掉，返回 True。"""
-    size = _open_menu(hwnd, who, stop, emit, point, retries=retries)
-    if size is None:
-        return False
+) -> tuple[float, float] | None:
+    """在当前站位试一次右键：能弹出石碑菜单就把窗口收掉，返回有效的那个点。"""
+    got = _open_menu(hwnd, who, stop, emit, point, retries=retries)
+    if got is None:
+        return None
+    _, used = got
     sell._esc(hwnd, who, stop, emit, retries=retries)
-    return True
+    return used
 
 
 def _find_stele_spot(
     hwnd: int, who: str, stop: threading.Event, emit: Emit,
     point: tuple[float, float], base_x: int, y: int,
     nudge_units: int, nudge_steps: int, retries: int = 5,
-) -> bool:
+) -> tuple[float, float] | None:
     """走位到 0~30 找石碑；点不到就让角色往左 nudge_units 格一档一档试。
 
-    返回 True 表示已经站到能点开石碑菜单的横坐标上（试探窗口已收掉，
-    可以正式跑两轮塞信纸）。
+    返回真正能点开石碑菜单的那个点（试探窗口已收掉，可以正式跑两轮塞信纸）；
+    返回 None 表示所有档位都没点到。
     """
     for step in range(max(0, nudge_steps) + 1):
         if stop.is_set():
-            return False
+            return None
         want_x = base_x - nudge_units * step
         if want_x < 0:
             emit("log", f"{who}：横坐标已经到 0 了，不能再往左走")
@@ -335,17 +378,22 @@ def _find_stele_spot(
                 f"目标 {want_x}",
             )
         if not _walk_to_x(hwnd, who, stop, emit, want_x, y):
-            return False
-        if _probe_stele(hwnd, who, stop, emit, point, retries=retries):
-            emit("log", f"{who}：在横坐标 {want_x} 附近点到了石碑")
-            return True
+            return None
+        used = _probe_stele(hwnd, who, stop, emit, point, retries=retries)
+        if used is not None:
+            emit(
+                "log",
+                f"{who}：在横坐标 {want_x} 附近点到了石碑"
+                f"（点 {used[0]:.2f}, {used[1]:.2f}）",
+            )
+            return used
         emit("log", f"{who}：横坐标 {want_x} 这一档没点到石碑")
     emit(
         "error",
         f"{who}：从横坐标 {base_x} 起往左试了 {nudge_steps} 档"
         f"（每档 {nudge_units} 格）都没点到石碑",
     )
-    return False
+    return None
 
 
 def _click_confirm(
@@ -387,7 +435,7 @@ def _wait_done(hwnd: int, stop: threading.Event, timeout: float = 6.0) -> bool:
         cw, ch, data = sell._shot(hwnd)
         blocks = locate.ocr_blocks(cw, ch, data, RESULT_ROI)
         joined = " ".join(locate.normalize(b.text) for b in blocks)
-        if any(mark in joined for mark in DONE_MARKS):
+        if any(locate.similar(joined, mark) for mark in DONE_MARKS):
             return True
         if time.monotonic() >= deadline:
             return False
@@ -403,7 +451,7 @@ def _wait_story(hwnd: int, stop: threading.Event, timeout: float = 8.0) -> bool:
         cw, ch, data = sell._shot(hwnd)
         blocks = locate.ocr_blocks(cw, ch, data, RESULT_ROI)
         joined = " ".join(locate.normalize(b.text) for b in blocks)
-        if any(mark in joined for mark in STORY_MARKS):
+        if any(locate.similar(joined, mark) for mark in STORY_MARKS):
             return True
         if time.monotonic() >= deadline:
             return False
@@ -441,10 +489,11 @@ def _round(
     retries: int = 5,
 ) -> bool:
     """一轮：右键石碑 → 点「石碑上的裂缝」→（要的话）点「接受」。"""
-    size = _open_menu(hwnd, who, stop, emit, point, retries=retries)
-    if size is None:
+    got = _open_menu(hwnd, who, stop, emit, point, retries=retries)
+    if got is None:
         emit("error", f"{who}：石碑菜单没弹出来，这一轮停下")
         return False
+    size, _used = got
 
     line, size = _find_crack(hwnd, stop, timeout=3.0)
     if line is None:
@@ -514,12 +563,20 @@ def run(
             )
 
         # 1. 站位 + 找石碑：先走到横坐标 0~30 范围，点不到就让**角色**往左
-        #    nudge_units 格一档一档试（用户约定，替代原来的 10px 像素细扫）
-        if not _find_stele_spot(
+        #    nudge_units 格一档一档试（用户约定，替代原来的 10px 像素细扫）。
+        #    返回的是真正点开了菜单的那个点（含上下试出来的高度），后面两轮都用它。
+        used = _find_stele_spot(
             hwnd, who, stop, emit, point, base_x, ty,
             nudge_units, nudge_steps, retries,
-        ):
+        )
+        if used is None:
             return False
+        if tuple(round(v, 3) for v in used) != tuple(round(v, 3) for v in point):
+            emit(
+                "log",
+                f"{who}：石碑固定点改用 ({used[0]:.3f}, {used[1]:.3f}) 这个高度",
+            )
+        point = used
         # 试探时弹出的菜单已经收掉，正式开跑前再清一次场
         if not sell._clear(hwnd, who, stop, emit, retries=retries):
             return False

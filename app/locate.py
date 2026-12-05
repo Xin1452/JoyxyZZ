@@ -72,6 +72,149 @@ def normalize(text: str) -> str:
     return unicodedata.normalize("NFKC", text or "").replace(" ", "")
 
 
+# ---------------------------------------------------------------- 符合度
+#
+# 游戏用的像素字体缺笔少画，OCR 认出来**从来不是字字相符**的。实测（真机截图）：
+#   名字牌「阎王」      → 认成「图王」
+#   地图名「阎王殿」    → 认成「间王股」
+#   地图名「碗子山黄金塔」→ 认成「碗子山苗金塔」
+#   按钮「去与阎王谈判」→ 认成「去与间王谈判」
+# 所以全流程的文字比对统一走 similar()，「==」和「in」都不再直接用。
+#
+# 阈值 0.8 是拿上面这些真实识别结果回推的（按「错几个字」算，不是按字符集重合）：
+#   「去与间王谈判」vs「去与阎王谈判」  错 1 / 6 字 = 83%  → 要过
+#   「碗子山苗金塔」vs「碗子山黄金塔」  错 1 / 6 字 = 83%  → 要过
+#   「我是道具货郎」vs「道具货郎」      多 2 字整句    = 67%  → 要挡
+#     （挡不住就会右键点到对话框上，这是 prefer_exact 专门防的那件事）
+# 0.6 会把「长得像但不是」的整句放进来；0.9 又会把「6 字错 1 字」的 83% 挡掉，
+# 等于回到硬编码。80% 正好卡在这两拨之间。
+MATCH_RATIO = 0.8
+
+# 短词单独照顾：2 个字的「阎王」错 1 个字，相似度只剩 50%，80% 的线在短词上
+# 等于「一个字都不能错」—— 那跟硬编码没区别。所以 5 字以内一律允许错 1 个字
+# （2 字=50%、4 字=75%，语义是「只容一个错」，正好是短词的 80%）。
+SHORT_KEY = 5
+
+
+def _squeeze(text: str) -> str:
+    """只留字和数字：OCR 冒出来的标点、引号、间隔点不参与比对。
+
+    「系统: 自动售卖完成! 」和「系统自动售卖完成」要能当成同一句。
+    """
+    return "".join(ch for ch in normalize(text) if ch.isalnum())
+
+
+def _edits(a: str, b: str) -> int:
+    """a 改成 b 要动几个字（插入 / 删除 / 替换各算 1）。字符串都很短，直接算。"""
+    if a == b:
+        return 0
+    if not a or not b:
+        return len(a) or len(b)
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def similarity(text: str, key: str) -> float:
+    """0~1：这段认出来的字和关键词有多像（1 = 一字不差）。"""
+    a, b = _squeeze(text), _squeeze(key)
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    return 1.0 - _edits(a, b) / max(len(a), len(b))
+
+
+def similar(text: str, key: str, ratio: float = MATCH_RATIO) -> bool:
+    """这段认出来的字，算不算「符合」关键词。
+
+    三种情况算符合：
+      1. 一字不差；
+      2. 关键词整段出现在里面（前面多「系统：」、后面多标点，都算同一句）；
+      3. 错的字数在预算内 —— 5 字以内容 1 个错字，更长的按 20% 算
+         （10 字容 2 个、15 字容 3 个），也就是 80% 的符合度。
+    """
+    a, b = _squeeze(text), _squeeze(key)
+    if not a or not b:
+        return False
+    if a == b or b in a:
+        return True
+    allow = 1 if len(b) <= SHORT_KEY else max(1, round(len(b) * (1.0 - ratio)))
+    if abs(len(a) - len(b)) <= allow and _edits(a, b) <= allow:
+        return True
+    # 关键词被夹在更长的一句里、而且里面还错了个字（实测：「去与间王谈判」里的
+    # 「阎王谈判」）。按关键词的长度滑一遍窗口，取最像的那一段。
+    # 只对 4 字以上的关键词这么干 —— 两个字的关键词一旦允许「少一个字也算」，
+    # 「城」就能顶替「主城」，那就什么都能命中了。
+    if len(b) >= 4 and len(a) - len(b) > allow:
+        for start in range(len(a) - len(b) + 1):
+            if _edits(a[start:start + len(b)], b) <= allow:
+                return True
+    return False
+
+
+# ---------------------------------------------------------------- 地图名
+#
+# 地图名是全场最难认的一处：地图栏用的是美术字、字号又小，周围还有花纹底。
+# 实测（2026-12-05 真机日志）「蜘蛛洞六」被认成「期间六」—— 4 个字只对了 1 个，
+# 按字算的相似度只有 25%，80% 那条线怎么调都救不回来（调低到 25% 就等于不比了）。
+#
+# 用户的说法是「识图里的字大概就行，这个游戏变动的地方很少」，那就不跟字死磕，
+# 改成按**这张图的形状**认：地名尾字 + 字数 + 有几个字能对上。
+#   蜘蛛洞六 / 蜘蛛之屋 / 碗子山黄金塔 / 阎王殿  —— 尾字互不相同，字数也不同
+# 所以「尾字对得上」就当作同一张图（中间错多少都行）；尾字也认错了，就要求
+# 大半的字对得上。字数还得接近（差 ≤ 2），免得把「阎王殿」和「黄金塔」那种
+# 完全不同的图凑到一起。
+MAP_LEN_SLACK = 2
+
+
+def same_map(name: str, want: str) -> bool:
+    """认出来的地图名，算不算就是 `want` 这张图。
+
+    先走通用的 similar()（80% 符合度），不够再走地图名这条更宽的判据：
+      1. 尾字对得上 → 中间随便错（「蜘蛛洞六」认成「期间六」只对上一个尾字也认）；
+      2. 尾字也认错了 → 只要大半的字对得上就认（「碗子山黄金塔」认成
+         「碗子山苗金培」这种两头都错的情况，实测会一直读不到坐标）；
+      3. 尾字不同、字也大半对不上的，一律不认 —— 「蜘蛛之屋」「碗子山黄金塔」
+         「阎王殿」这几张图互相不能串。
+    """
+    if similar(name, want):
+        return True
+    a, b = _squeeze(name), _squeeze(want)
+    if len(a) < 2 or len(b) < 2:
+        return False
+    if abs(len(a) - len(b)) > MAP_LEN_SLACK:
+        return False
+    shared = len(set(a) & set(b))
+    if a[-1] == b[-1]:
+        return shared >= 1 or min(len(a), len(b)) <= 3
+    short = min(len(a), len(b))
+    if short <= 3:
+        need = 1
+    elif short == 4:
+        # 4 个字的图只容 1 个错 —— 「蜘蛛之屋」和「蜘蛛洞六」正好共享「蜘蛛」两个字，
+        # 这一档放宽了它们就串了
+        need = 3
+    else:
+        need = short - 2      # 5~6 个字容 2 个错（实测「碗子山黄金塔」可能错两个字）
+    return shared >= need
+
+
+def _close(text: str, key: str) -> bool:
+    """「这一整块就是这几个字」：容 1 个错字，但不许前后多出一串。
+
+    按钮要用这条：「确定」不能认到正文那句「确定要传送吗」上去。
+    """
+    a, b = _squeeze(text), _squeeze(key)
+    if not a or not b or abs(len(a) - len(b)) > 1:
+        return False
+    return _edits(a, b) <= 1
+
+
 def ocr_blocks(
     width: int,
     height: int,
@@ -138,18 +281,8 @@ def _matches(text: str, key: str, exact: bool, exclude: tuple[str, ...]) -> bool
     if any(word and word in text for word in exclude):
         return False
     if exact:
-        # 「确定」按钮 vs 正文里那句「确定要传送吗」
-        if text == key:
-            return True
-        # 按钮文字认多了一点（「确定」→「确定 」「确定一」）
-        if text.startswith(key) and len(text) - len(key) <= 1:
-            return True
-        # 按钮字被花纹吃掉一截，只认出第一个字（「确定」→「确」）。
-        # 二次确认弹窗里黄色按钮就是这么被认的，不放宽就永远点不到。
-        if key.startswith(text) and len(key) - len(text) <= 1:
-            return True
-        return False
-    return key in text
+        return _close(text, key)
+    return similar(text, key)
 
 
 def pick(
@@ -168,6 +301,9 @@ def pick(
     `prefer_exact=True` 时先找「整块文字就是关键词」的，有就只用它们，没有再退回
     包含匹配。找 NPC 必须这样：弹窗开着时画面里有整句对白（「我是……」），
     包含匹配会把它当成名字牌，右键就点到了对话框上。
+
+    第一步的「相等」只认一字不差；第二步走 similar()，容一个错字 ——
+    名字牌被认成「道具货朗」时还能点中，不会再退回「按上次记的位置盲点」。
     """
     key = normalize(keyword)
     if not key:
@@ -175,10 +311,16 @@ def pick(
     words = tuple(normalize(e) for e in exclude)
     hits: list[Block] = []
     if prefer_exact:
+        # 一字不差（只忽略标点）是第一种；认错一个字的名字牌（「道具货郎」→
+        # 「道具货朗」）算第二种。这两种都要求「这一整块差不多就是这个名字」，
+        # 绝不能退到整句包含 —— 对话框里那句「我是道具货郎」一进来，右键就
+        # 点到了对话框上，而不是 NPC 身上。
+        hits = [b for b in blocks if _squeeze(b.text) == _squeeze(key)]
+        if not hits:
+            hits = [b for b in blocks if _close(b.text, key)]
         hits = [
-            b for b in blocks
-            if normalize(b.text) == key
-            and not any(word and word in normalize(b.text) for word in words)
+            b for b in hits
+            if not any(word and word in normalize(b.text) for word in words)
         ]
     if not hits:
         hits = [

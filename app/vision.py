@@ -816,6 +816,39 @@ def _recognize_crop(
     return MapInfo(map_name=name, x=x, y=y)
 
 
+def dump_frame(hwnd: int, path: str) -> bool:
+    """把当前这一帧（整窗）存成 BMP —— 只有「读不到坐标」时才调，用来留证据。
+
+    用户看到的只有一句「读不到坐标」，可到底是画面被弹窗盖住了、游戏在过场、
+    还是角色躺下了，光看日志分不出来。留一张图，下次直接看就行了。
+    没装 numpy 就放弃（不影响主流程）。
+    """
+    import struct
+
+    try:
+        import numpy as np
+
+        width, height, data = capture_quick(hwnd)
+        if width <= 0 or height <= 0:
+            return False
+        arr = np.frombuffer(data, dtype=np.uint8)[: width * height * 4]
+        frame = arr.reshape(height, width, 4)[:, :, :3]   # BGR
+        stride = (width * 3 + 3) & ~3
+        pad = b"\x00" * (stride - width * 3)
+        body = b"".join(
+            frame[y].tobytes() + pad for y in range(height - 1, -1, -1)
+        )
+        with open(path, "wb") as fh:
+            fh.write(struct.pack("<2sIHHI", b"BM", 54 + len(body), 0, 0, 54))
+            fh.write(struct.pack(
+                "<IiiHHIIiiII", 40, width, height, 1, 24, 0, len(body), 0, 0, 0, 0,
+            ))
+            fh.write(body)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _save_debug(path: str, gray: list[int], cw: int, ch: int) -> None:
     import struct
 

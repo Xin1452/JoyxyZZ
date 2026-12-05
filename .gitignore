@@ -10,5 +10,6 @@ config.local.json
 *.log
 route_cache.json
 
-# 调试时落盘的屏幕抓图样本
+# 调试时落盘的屏幕抓图样本（debug/ 里全是临时抓图，不进版本库）
 *.bmp
+debug/

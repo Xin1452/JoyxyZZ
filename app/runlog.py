@@ -26,7 +26,12 @@ MAX_BYTES = 5 * 1024 * 1024
 
 _lock = threading.Lock()
 
-_KIND_TAG = {"error": "error", "on": "ok", "off": "info", "info": "info"}
+_KIND_TAG = {
+    "error": "error", "on": "ok", "off": "info", "info": "info",
+    # 角色整趟跑完 / 没跑完（用户约定 2026-12-05）：zz.log 里也留个明显的标记，
+    # 事后回头翻的时候能一眼看出每趟的边界
+    "milestone": "done", "milestone_bad": "fail",
+}
 
 
 def path() -> str:

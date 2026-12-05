@@ -179,7 +179,7 @@ def _state(hwnd: int) -> tuple[bool, bool]:
 
 
 def _window_open(joined: str) -> bool:
-    return any(mark in joined for mark in OPEN_MARKS)
+    return any(locate.similar(joined, mark) for mark in OPEN_MARKS)
 
 
 def _left(out: float) -> str:
@@ -348,7 +348,7 @@ def _esc(
         try:
             joined, blocks, size = _read(hwnd)
             detail = joined[:60]
-            if BACK_HOME in joined and blocks and size[0]:
+            if locate.similar(joined, BACK_HOME) and blocks and size[0]:
                 emit("log", f"{who}：ESC 把系统菜单叫出来了，点「返回游戏画面」退回去")
                 if not _back_home(hwnd, who, emit, blocks, size, stop):
                     return False
@@ -389,7 +389,7 @@ def _clear(
         if not _state(hwnd)[0]:
             return True   # 干净的，不用认字
         joined, blocks, size = _read(hwnd)
-        if BACK_HOME in joined:
+        if locate.similar(joined, BACK_HOME):
             emit("log", f"{who}：画面上是系统菜单，先点「{BACK_HOME}」")
             if not _back_home(hwnd, who, emit, blocks, size, stop):
                 return False
@@ -523,7 +523,10 @@ def _stay_put(
     """
     if not anchor:
         return True
-    cur = walk.read_coords(hwnd, expect_map=MAP_NAME, tries=3)
+    cur = walk.read_coords(
+        hwnd, expect_map=MAP_NAME, tries=3,
+        note=lambda why: emit("log", f"{who}：{why}"),
+    )
     if cur is None:
         return True   # 读不到坐标就照常往下走，别把流程卡死
     ax, ay = int(anchor[0]), int(anchor[1])
@@ -597,7 +600,7 @@ def _round(
         emit("log", f"{who}：摊位窗口已打开")
         return True
     joined, _, _ = _read(hwnd)
-    if any(locate.normalize(k) in joined for k in keywords):
+    if any(locate.similar(joined, k) for k in keywords):
         _dump(hwnd, who, emit, f"点完「{line.text}」菜单还开着，这一下没点上")
         return False
     # 菜单收了但没看到摊位：这一步的点击是生效的，只是没窗口可关，
@@ -606,22 +609,6 @@ def _round(
         "log",
         f"{who}：点完「{line.text}」没看到摊位窗口，但菜单已经收了，继续往下走",
     )
-    return True
-
-
-def _toggle_others(
-    hwnd: int, who: str, stop: threading.Event, emit: Emit, hide: bool
-) -> bool:
-    """按一下 V：藏起 / 放出别的角色。返回这一下有没有真的按进去。"""
-    emit("action", f"{who}：按 {HIDE_KEY} {'隐藏别的角色' if hide else '恢复显示别的角色'}")
-    ok, how = keypress.send_key(hwnd, HIDE_KEY)
-    if not ok:
-        emit("error", f"{who}：{how}")
-        return False
-    if "窗口消息" in how:
-        emit("log", f"{who}：{HIDE_KEY} 没真正送进游戏（{how}），先把角色挡着也得卖")
-        return False
-    stop.wait(0.5)
     return True
 
 
@@ -653,22 +640,6 @@ def _cast(
         emit("log", f"{who}：{shown} 没真正送进游戏（{how}），先继续")
         return False
     return not stop.wait(max(0.0, wait))
-
-
-def _release_others(hwnd: int, who: str, emit: Emit) -> None:
-    """收尾时把「隐藏别的角色」还原。
-
-    画面上还开着窗口时按键可能被窗口吃掉，所以先确认画面上是干净的；
-    实在按不进去就留一句提示，让人自己按一下。
-    """
-    try:
-        if _state(hwnd)[0]:
-            emit("log", f"{who}：还有窗口开着，先不还原角色显示（自己按一下 {HIDE_KEY}）")
-            return
-        if not _toggle_others(hwnd, who, threading.Event(), emit, hide=False):
-            emit("log", f"{who}：没能自动还原角色显示，需要的话自己按一下 {HIDE_KEY}")
-    except Exception:  # noqa: BLE001
-        pass
 
 
 def _chat_text(cw: int, ch: int, data: bytes) -> tuple[str, str]:
@@ -721,23 +692,14 @@ def _chat_tail(hwnd: int) -> tuple[str, str]:
     return _chat_text(cw, ch, data)
 
 
-def _han(text: str) -> str:
-    """只留中文和数字，剔掉冒号 / 感叹号 / 空格 / 全角标点。
+def _done(text: str, marks: tuple[str, ...]) -> bool:
+    """聊天框里认到的字样**符合**本趟完成提示就算完成，不做整行精确匹配。
 
-    OCR 常把「系统：自动售卖装备完成！」认成「系统: 自动售卖装备完成! 」，
-    字里还可能夹空格。把这些杂符去掉之后再比，就能做到用户要的
+    走 locate.similar()：冒号、感叹号、字里夹的空格都不参与比对，错一个字
+    （「自动售卖装备完成」认成「自动售卖装备完戎」）也算过 —— 用户约定
     「只要获取到售卖完成的字段就行，不需要完整匹配」。
     """
-    return "".join(
-        ch for ch in (text or "")
-        if "\u4e00" <= ch <= "\u9fff" or ch.isdigit()
-    )
-
-
-def _done(text: str, marks: tuple[str, ...]) -> bool:
-    """聊天框里**包含**本趟完成提示的字样就算完成，不做整行精确匹配。"""
-    packed = _han(locate.normalize(text))
-    return any(_han(mark) in packed for mark in marks)
+    return any(locate.similar(text, mark) for mark in marks)
 
 
 def _wait_sell_done(
@@ -846,16 +808,16 @@ def run(
     skill_after = _skill_of(options, "skill_after", SKILL_AFTER)
     mount_key = _skill_of(options, "mount_key", MOUNT_KEY)
 
-    hidden = False
     try:
         # 0. 清场：上一步留下的窗口会挡住 NPC
         if not _clear(hwnd, who, stop, emit, retries=retries):
             return False
 
-        # 0.5 按 V 把别的角色藏起来 —— 人一多，道具货郎连名字牌都被挡住，
-        # OCR 认不出来就没法右键。收尾时再按一次 V 还原（同一个键是开关，
-        # 一进一出正好抵消，不会把你平时的显示习惯改掉）。
-        hidden = _toggle_others(hwnd, who, stop, emit, hide=True)
+        # 注意（用户约定 2026-12-05）：**V 不在这里按**。以前一到货郎跟前先按 V
+        # 把别的角色藏起来、卖完再还原；但复活回城后要走一段路才到货郎，路上
+        # 站着别的玩家（路人）一样挡画面、挡走位，所以「按 V」整段挪到死亡回城
+        # 的复活点去了（见 deathreturn._hide_others），还原挪到跑楼层之前
+        # （见 chain._run_one），这里只管卖。
 
         # 0.6 先放一次「仙体」（默认 Q），加好状态再卖蜘蛛垃圾
         _cast(hwnd, who, stop, emit, skill_junk, "仙体")
@@ -892,14 +854,6 @@ def run(
         # 2.5 两趟都完了：吃一颗蜘蛛药（默认 W）再离开这一步
         _cast(hwnd, who, stop, emit, skill_after, "蜘蛛药")
 
-        # 2.6 先把「隐藏别的角色」还原（V），再上坐骑。
-        #     用户约定顺序（2026-12-04）：吃蜘蛛药 → 还原 V → 按 D 上坐骑。
-        #     V 是开关，正常路径下这里主动还原一次，finally 里那句就成了兜底
-        #     （中途出错时才轮到它）。
-        if hidden:
-            _release_others(hwnd, who, emit)
-            hidden = False
-
         # 2.7 上坐骑：后面石碑 / 进屋 / 跑楼层三段全是长距离走路，骑着跑省时间。
         #     按下这一下就往下走，不确认有没有真骑上 —— 游戏里的坐骑状态没有
         #     可靠的字可以认（坐骑名会飘在角色身上、还会被怪挡住），硬认反而
@@ -911,9 +865,6 @@ def run(
     except Exception as exc:  # noqa: BLE001
         emit("error", f"{who}：卖垃圾失败：{exc}")
         return False
-    finally:
-        if hidden:
-            _release_others(hwnd, who, emit)
 
     emit("action", f"{who}：垃圾和装备都处理完了")
     return True

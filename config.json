@@ -13,7 +13,7 @@
   "walk_speed": 13.0,
   "walk_fix_y": false,
   "sell_wait": 60.0,
-  "sell_check_every": 10.0,
+  "sell_check_every": 5.0,
   "stele_point": [
     0.208,
     0.595
@@ -55,7 +55,6 @@
   "sell_skill_after": "W",
   "sell_mount_key": "D",
   "death_key": "S",
-  "death_times": 3,
   "death_press_wait": 3.0,
   "death_check_every": 5.0,
   "death_timeout": 120.0,
@@ -64,5 +63,6 @@
     30
   ],
   "ocr_threads": 2,
-  "grab_print_only": false
+  "grab_print_only": false,
+  "death_times": 3
 }

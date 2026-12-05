@@ -5,13 +5,15 @@
 
     ① 点「显示」        ← 由 chain 先做
     ③ 点「停止」        ← 由 chain 先做（挂机不停，角色会跑开，自杀也会被打断）
-    1. 释放自杀键（默认 S）3 次，每 3 秒一次 —— 让角色掉血死掉
-    2. 每 5 秒看一次画面，等「去与阎王谈判」那个弹窗出现
+    1. 释放自杀键（默认 S）：每 3 秒一次，**没有次数上限**，按到角色死亡为止
+    2. 一边按一边每 5 秒看一次画面，等「去与阎王谈判」那个弹窗出现
     3. 认到就交给 revive.run()：阎王殿 → 右键阎王 → 点「复活到主城」
     4. 复活落在碗子山黄金塔土地公旁边，再走位到 (114, 30)
 
-第 1、2 步的两个数（自杀键、隔几秒查一次）都按 config.json 走，界面上也能改。
-按了 N 次、等满 `death_timeout` 还没死，就判这一步失败：**不退回土地符**，
+第 1、2 步的几个数（自杀键、隔几秒按一次、隔几秒看一次）都按 config.json 走，
+界面上也能改。用户约定（v1.37.0）：**不设按几次的上限** —— 有些角色血厚，
+按固定次数还没死就会白等；现在一直按到死亡提示出现为止。`death_timeout`
+只当兜底（默认 120 秒），到点还没死就判这一步失败：**不退回土地符**，
 挂机保持停止，报错让人来看 —— 悄悄换回按 A 反而更危险（人死了按 A 是没反应的）。
 """
 
@@ -25,6 +27,7 @@ from typing import Callable
 from . import (
     automation, config, gamewindow, keypress, revive, routecache, vision, walk,
 )
+from .sell import HIDE_KEY
 
 Emit = Callable[[str, object], None]
 
@@ -44,11 +47,6 @@ def run(
     成功返回复活后的地图信息；失败返回 None（已经发过 error）。
     """
     key = str(options.get("death_key") or config.DEATH_KEY_DEFAULT)
-    try:
-        times = int(options.get("death_times") or config.DEATH_TIMES)
-    except (TypeError, ValueError):
-        times = config.DEATH_TIMES
-    times = max(1, min(10, times))
     press_wait = _num(options.get("death_press_wait"), config.DEATH_PRESS_WAIT)
     check_every = _num(options.get("death_check_every"), config.DEATH_CHECK_DEFAULT)
     timeout = _num(options.get("death_timeout"), config.DEATH_TIMEOUT)
@@ -56,55 +54,59 @@ def run(
     check_every = max(1.0, min(60.0, check_every))
     timeout = max(5.0, min(600.0, timeout))
 
-    # 1. 自杀：按 N 次，每次之间留出动作播完的时间。
+    # 1. 自杀 + 等死（用户约定 v1.37.0）：**每 press_wait 秒按一次，没有次数上限**，
+    #    一边按一边每 check_every 秒看一眼死没死，按到角色真的死了为止。
     #    先判一次死活 —— 万一角色早就躺着了（上一趟没走完），别白按。
-    if not revive.probe_death(hwnd, who, stop, emit):
+    presses = 0
+    died = revive.probe_death(hwnd, who, stop, emit)
+    if not died:
         if stop.is_set():
             return None
         emit(
             "action",
-            f"{who}：开始死亡回城 —— 按 {key} 自杀 {times} 次"
-            f"（每 {press_wait:g} 秒一次），不按土地符回城",
+            f"{who}：开始死亡回城 —— 每 {press_wait:g} 秒按一次 {key} 自杀，"
+            f"按到死为止（不限次数，最多等 {timeout:g} 秒），不按土地符回城",
         )
-        for index in range(1, times + 1):
+        deadline = time.monotonic() + timeout
+        next_press = 0.0          # 0 = 马上按第一下
+        next_check = 0.0          # 0 = 按完先看一眼
+        while True:
             if stop.is_set():
                 return None
-            ok, how = keypress.send_key(hwnd, key)
-            if not ok:
-                emit("error", f"{who}：{how}")
-                return None
-            emit("log", f"{who}：第 {index}/{times} 次按 {key}")
-            if index < times and stop.wait(press_wait):
+            now = time.monotonic()
+            if now >= deadline:
+                break
+            if now >= next_press:
+                ok, how = keypress.send_key(hwnd, key)
+                if not ok:
+                    emit("error", f"{who}：{how}")
+                    return None
+                presses += 1
+                next_press = time.monotonic() + press_wait
+                emit(
+                    "log",
+                    f"{who}：第 {presses} 次按 {key}（每 {press_wait:g} 秒一次，"
+                    "按到死为止）",
+                )
+            if now >= next_check:
+                next_check = time.monotonic() + check_every
+                if revive.probe_death(hwnd, who, stop, emit):
+                    died = True
+                    emit("log", f"{who}：按了 {presses} 次 {key}，角色已经死亡")
+                    break
+            # 0.2 秒一小步：既不空转，也不会把两次按键挤到一起
+            if stop.wait(0.2):
                 return None
     if stop.is_set():
         return None
-
-    # 2. 等死亡弹窗：每 check_every 秒看一眼，最多 timeout 秒。
-    emit(
-        "action",
-        f"{who}：等死亡提示框，每 {check_every:g} 秒看一次"
-        f"（最多等 {timeout:g} 秒）",
-    )
-    deadline = time.monotonic() + timeout
-    died = False
-    while True:
-        if stop.is_set():
-            return None
-        if revive.probe_death(hwnd, who, stop, emit):
-            died = True
-            break
-        left = deadline - time.monotonic()
-        if left <= 0:
-            break
-        if stop.wait(min(check_every, left)):
-            return None
     if not died:
         emit(
             "error",
-            f"{who}：按了 {times} 次 {key}、等了 {timeout:g} 秒也没等到死亡提示，"
+            f"{who}：按了 {presses} 次 {key}、等了 {timeout:g} 秒也没等到死亡提示，"
             "这一步停下（不会偷偷退回土地符回城）",
         )
         return None
+    emit("action", f"{who}：已经死亡，去阎王殿复活")
 
     # 3. 阎王殿复活：点「去与阎王谈判」→ 右键阎王 → 「复活到主城」
     try:
@@ -118,12 +120,52 @@ def run(
         return None
     emit("action", f"{who}：死亡回城完成，复活在 {landing}")
 
-    # 4. 走到卖垃圾那一步要站的位置（默认 (114, 30)）。
+    # 4. 先按 V 把别的角色（路人）藏起来，**然后**才走位。
+    #    用户约定（2026-12-05）：V 从「卖垃圾」第一步挪到这儿 —— 复活后到货郎
+    #    还要走一段路，路上站着的行人一样会挡住画面、挡住走位；而且走位一失败
+    #    整段就重来，早一点藏掉能少踩一次坑。
+    _hide_others(hwnd, who, stop, emit, options)
+
+    # 5. 走到卖垃圾那一步要站的位置（默认 (114, 30)）。
     #    这段路原来归「回城传送」，现在回城改成死亡回城了，走位必须自己补上，
     #    否则卖垃圾会在主城里找不到道具货郎。
     if not _walk_to_anchor(hwnd, who, stop, emit, options, landing):
         return None
     return landing
+
+
+def _hide_others(
+    hwnd: int,
+    who: str,
+    stop: threading.Event,
+    emit: Emit,
+    options: dict[str, object],
+) -> bool:
+    """按一下 V 把别的角色藏起来，一路保持到跑楼层之前（那边负责还原）。
+
+    V 是**开关**，按第二次等于把人放出来。段级重试会把这段重跑一遍，所以
+    「这一趟已经按过了」记在 `options['_state']` 里（由 chain 建、跨重试共用），
+    有标记就不再按，免得第二次重试反而把路人放回画面。
+
+    这一步按不进去不算致命：只记一句日志，走位照常往下走。
+    """
+    state = options.get("_state")
+    if isinstance(state, dict) and state.get("others_hidden"):
+        emit("log", f"{who}：这一趟已经藏过别的角色，不重复按 {HIDE_KEY}")
+        return True
+
+    emit(
+        "action",
+        f"{who}：按 {HIDE_KEY} 把别的角色藏起来（路人会挡住画面和走位）",
+    )
+    ok, how = keypress.send_key(hwnd, HIDE_KEY)
+    if not ok or "窗口消息" in how:
+        emit("log", f"{who}：{HIDE_KEY} 没真正送进游戏（{how}），先照常走位")
+        return False
+    if isinstance(state, dict):
+        state["others_hidden"] = True
+    stop.wait(0.5)
+    return True
 
 
 def _walk_to_anchor(

@@ -47,7 +47,7 @@ import threading
 import time
 from typing import Callable
 
-from . import automation, config, gamewindow, mouse, vision, walk
+from . import automation, config, gamewindow, keypress, mouse, revive, vision, walk
 from . import sell as sell_mod
 from . import tower as tower_mod
 from .deathreturn import DeathRunner
@@ -70,6 +70,23 @@ STAGE_LABELS: dict[str, str] = {
     "spider": "进屋跳跃 + 传送",
     "tower": "跑楼层",
 }
+
+
+def fmt_span(seconds: float) -> str:
+    """把秒数说成人话：45 秒 / 2 分 13 秒 / 1 小时 02 分。
+
+    用户约定（2026-12-05）：日志里要能直接看出一个角色跑了多久。
+    """
+    total = int(round(max(0.0, seconds)))
+    if total < 1:
+        return "不到 1 秒"
+    if total < 60:
+        return f"{total} 秒"
+    minutes, sec = divmod(total, 60)
+    if minutes < 60:
+        return f"{minutes} 分 {sec:02d} 秒"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} 小时 {minutes:02d} 分"
 
 
 class ChainGate:
@@ -186,9 +203,8 @@ def options_from_config(cfg, who: str, stages=None) -> dict[str, object]:
         "sell_skill_equip": cfg.sell_skill_equip,
         "sell_skill_after": cfg.sell_skill_after,
         "sell_mount_key": cfg.sell_mount_key,
-        # 死亡回城：自杀键 / 次数 / 间隔 / 等死轮询 / 超时
+        # 死亡回城：自杀键 / 按键间隔 / 等死轮询 / 兜底超时（没有次数上限）
         "death_key": cfg.death_key,
-        "death_times": cfg.death_times,
         "death_press_wait": cfg.death_press_wait,
         "death_check_every": cfg.death_check_every,
         "death_timeout": cfg.death_timeout,
@@ -241,6 +257,9 @@ class ChainRunner:
         # 之后无论接着轮询几轮、还是再点一次「zz清垃圾」，都沿用这个数、不再重读。
         # 因为死亡回城之后角色是复活在主城的，那时读 Y 只会读到主城的坐标。
         self._floors: dict[str, int] = {}
+        # 当前角色的游戏窗口句柄：_run_one 存一份，_pipeline 收尾时要拿它
+        # 把 V 藏起来的路人放出来（多角色串行，覆盖着用没问题）
+        self._hwnd: int = 0
 
     @property
     def running(self) -> bool:
@@ -337,6 +356,7 @@ class ChainRunner:
         """按列表顺序逐个角色跑完整趟，一个跑完才轮到下一个（绝不并行）。"""
         total = len(self._targets)
         failed: list[str] = []
+        began = time.monotonic()
         for index, (pid, hint) in enumerate(self._targets, 1):
             if self._stop.is_set():
                 return
@@ -354,25 +374,66 @@ class ChainRunner:
             except Exception as exc:  # noqa: BLE001
                 self._emit("error", f"{label}：生成配置失败：{exc}")
                 opts = {}
-            if not self._run_one(pid, hint, opts):
-                failed.append(label)
+            # 攒这一趟的跨段状态：目前只有「别的角色是不是已经被 V 藏起来了」。
+            # 按 V 在死亡回城段（复活后），还原在跑楼层之前；中途失败 / 停止时
+            # 由 _pipeline 兜底还原，否则下一趟再按 V 会反过来把路人放出来。
+            state: dict[str, bool] = {}
+            opts["_state"] = state
+            started = time.monotonic()
+            ok = self._run_one(pid, hint, opts)
+            spent = time.monotonic() - started
+            if state.get("others_hidden"):
+                # 没跑到「跑楼层」就结束了（中途失败 / 被叫停）：这时路人还藏着，
+                # 必须放出来，否则下一趟再按 V 会反过来把路人放回去、藏起自己人。
+                if self._stop.is_set():
+                    self._emit(
+                        "log",
+                        f"{label}：已停止，别的角色还藏着，自己按一下 "
+                        f"{sell_mod.HIDE_KEY} 还原",
+                    )
+                else:
+                    self._release_others(self._hwnd, label, state)
             if self._stop.is_set():
+                # 用户点了「停止」：这一段是被强行掐断的，既不算完成也不算失败，
+                # 别打「完成！！！」，免得他以为这一趟真跑完了。
                 return
-            if index < total:
+            if ok:
+                # 用户约定（2026-12-05）：一个角色整趟跑完要有一行**一眼能看见**的
+                # 日志，多角色时还要直接告诉他下一个是谁 —— 日志框只有 4 行高，
+                # 普通色的「完成」两秒就被刷走了，所以单独发一个 milestone 事件，
+                # 由界面用加粗大字画出来。
+                nxt = ""
+                if index < total:
+                    nxt = f"　→ 下一个：{self._targets[index][1]}"
                 self._emit(
-                    "log", f"{label}：这一趟结束，接着跑列表里的下一个角色",
+                    "milestone",
+                    f"角色【{label}】清理垃圾完成！！！"
+                    f"用时 {fmt_span(spent)}{nxt}",
                 )
+            else:
+                failed.append(label)
+                self._emit(
+                    "milestone_bad",
+                    f"角色【{label}】这一趟没跑完（跑了 {fmt_span(spent)}），"
+                    "挂机保持停止",
+                )
+            if index < total:
                 if self._gate.wait(1.5):
                     return
         if total > 1:
+            total_span = fmt_span(time.monotonic() - began)
             if failed:
                 self._emit(
                     "error",
-                    f"zz清垃圾跑完 {total} 个角色，其中 {len(failed)} 个没跑完："
+                    f"zz清垃圾跑完 {total} 个角色（总耗时 {total_span}），"
+                    f"其中 {len(failed)} 个没跑完："
                     f"{'、'.join(failed)}（它们的挂机保持停止）",
                 )
             else:
-                self._emit("action", f"zz清垃圾：{total} 个角色全部跑完")
+                self._emit(
+                    "action",
+                    f"zz清垃圾：{total} 个角色全部跑完（总耗时 {total_span}）",
+                )
 
     def _run_one(
         self, pid: int, hint: str, opts: dict[str, object],
@@ -418,6 +479,8 @@ class ChainRunner:
         if not hwnd:
             self._emit("error", f"{who}：没找到它的游戏窗口，zz清垃圾停下")
             return False
+        # 收尾兜底要用（中途失败时把 V 藏起来的路人放出来）
+        self._hwnd = hwnd
         if self._stop.is_set():
             return False
 
@@ -484,11 +547,20 @@ class ChainRunner:
             retry_wait = 2.0
         retry_wait = max(0.2, min(15.0, retry_wait))
 
+        # 每段实际花了多久（含段内重试）—— 跑完在日志里报一次，方便看哪段最拖
+        spent: dict[str, float] = {}
         for index, stage in enumerate(stages, 1):
             if self._stop.is_set():
                 return False
             label = STAGE_LABELS[stage]
+            stage_started = time.monotonic()
             seg_opts = self._stage_options(stage, opts, who, target)
+            # 跑楼层之前把 V 藏起来的路人放出来（用户约定 2026-12-05）：
+            # 前面卖垃圾 / 石碑 / 进屋都在主城或洞里跟人挤，藏着更清爽；
+            # 到了洞六要一层层爬、又要恢复挂机，一直藏着自己看着也别扭。
+            # 只在这一段**开始前**按一次，段内重试不会再按（否则又藏回去了）。
+            if stage == "tower" and isinstance(opts.get("_state"), dict):
+                self._release_others(hwnd, who, opts["_state"])  # type: ignore[arg-type]
             ok = False
             for attempt in range(1, retries + 1):
                 if self._stop.is_set():
@@ -516,22 +588,54 @@ class ChainRunner:
                 if self._stop.is_set():
                     return False
                 if attempt < retries:
+                    # 「读不到坐标」的常见原因之一是角色半路躺下了：死亡遮罩把整个
+                    # 画面压暗，右上角地图栏跟着糊掉，于是每一段都只会报读不到。
+                    # 这时再重试 4 次纯属白等（实测石碑那段烧了 29 秒），所以先探
+                    # 一眼死活，躺下了就直接停、把原因写清楚。
+                    dead = revive.looks_dead(hwnd)
+                    if dead:
+                        self._emit(
+                            "error",
+                            f"{who}：「{label}」没跑完，而且角色已经躺下了"
+                            f"（{dead}）—— 死亡遮罩会把地图栏压糊，"
+                            "所以这一段一直「读不到坐标」。"
+                            "这一趟停下，挂机保持停止；重新点 zz清垃圾 会从"
+                            "「死亡回城」重新跑一遍",
+                        )
+                        return False
                     self._emit(
                         "log",
                         f"{who}：「{label}」第 {attempt} 次没跑完，"
                         f"{retry_wait:.0f} 秒后重跑（还剩 {retries - attempt} 次机会）",
                     )
+                    # 锁屏 / 切到登录界面时两路抓图都是黑的，读坐标必然失败。
+                    # 用户是开着轮询跑一整晚的，中途锁屏很正常 —— 这种情况等解锁，
+                    # 不要把 5 次重试白烧掉（实测 2026-12-05 石碑那段 29 秒全废）。
+                    self._wait_unlocked(who)
                     if self._gate.wait(retry_wait):
                         return False
                     self._recover(hwnd, panel, who)
+            spent[label] = time.monotonic() - stage_started
             if not ok:
                 self._emit(
                     "error",
                     f"{who}：「{label}」重试 {retries} 次都没跑完，"
-                    "zz清垃圾停在这里，挂机保持停止",
+                    f"zz清垃圾停在这里（这一段耗了 {fmt_span(spent[label])}），"
+                    "挂机保持停止",
                 )
                 return False
-            self._emit("log", f"===== zz清垃圾 {index}/{total}：{label} 完成 =====")
+            self._emit(
+                "log",
+                f"===== zz清垃圾 {index}/{total}：{label} 完成"
+                f"（{fmt_span(spent[label])}） =====",
+            )
+
+        # 五段各花了多久，一次报清楚 —— 想优化哪一段，看这条就够了
+        self._emit(
+            "log",
+            f"{who}：各段耗时 "
+            + " / ".join(f"{name} {fmt_span(span)}" for name, span in spent.items()),
+        )
 
         # ⑤ 点「开始」恢复挂机（跑楼层那段自己也点，这里幂等兜底）
         if self._stop.is_set():
@@ -551,8 +655,39 @@ class ChainRunner:
         gamewindow.ensure_hidden(
             who, getattr(panel, "button", None), self._gate, self._emit,
         )
-        self._emit("action", f"{who}：zz清垃圾全部完成（挂机已恢复，窗口已隐藏）")
+        # 这里不再重复打「全部完成」：_pipeline 会给每个跑完的角色发一条
+        # 醒目的 milestone（那条才是用户要看的），这里只留一句普通日志。
+        self._emit("log", f"{who}：窗口已隐藏")
         return True
+
+    def _wait_unlocked(self, who: str, timeout: float = 900.0) -> None:
+        """屏幕锁着就等着，解锁了再让这一段重试。
+
+        锁屏（Win+L）或屏保要求登录时，输入桌面会从 Default 变成 Winlogon：
+        PrintWindow 和屏幕抓取都只能拿到黑图，于是每一段都报「读不到坐标」。
+        以前这种情形只会把 5 次重试烧完然后收工 —— 可人只是走开了一下。
+        这里最多等 `timeout` 秒，等到了就继续；等不到还是照常报错停下。
+        """
+        desk = vision.input_desktop_name()
+        if not desk or desk.lower() == "default":
+            return
+        minutes = max(1, int(round(timeout / 60)))
+        self._emit(
+            "log",
+            f"{who}：屏幕锁上了（输入桌面={desk}），抓不到游戏画面 —— "
+            f"解锁后自动接着跑，最多等 {minutes} 分钟",
+        )
+        deadline = time.monotonic() + max(30.0, float(timeout))
+        while time.monotonic() < deadline:
+            if self._stop.is_set():
+                return
+            if self._gate.wait(3.0):
+                return
+            desk = vision.input_desktop_name()
+            if not desk or desk.lower() == "default":
+                self._emit("action", f"{who}：屏幕解锁了，接着跑")
+                return
+        self._emit("error", f"{who}：等了 {minutes} 分钟还没解锁，这一趟停下")
 
     def _make_runner(self, stage: str):
         getter = self._targets_getter
@@ -576,11 +711,13 @@ class ChainRunner:
             "who": who,
             # 段内动作（收窗等）的重试次数跟段级重试保持一致
             "retries": opts.get("retry_times", 5),
+            # 跨段的可变状态（目前就一个 others_hidden）：死亡回城按 V 藏人时
+            # 要在这个 dict 上打标记，跑楼层之前 / 收尾兜底再据此还原
+            "_state": opts.get("_state"),
         }
         if stage == "death":
             base.update({
                 "death_key": opts.get("death_key", config.DEATH_KEY_DEFAULT),
-                "death_times": opts.get("death_times", config.DEATH_TIMES),
                 "death_press_wait": opts.get(
                     "death_press_wait", config.DEATH_PRESS_WAIT
                 ),
@@ -611,7 +748,7 @@ class ChainRunner:
         elif stage == "stele":
             base.update({
                 "ui_wait": opts.get("ui_wait", 0.7),
-                "point": list(opts.get("stele_point") or [0.208, 0.595]),
+                "point": list(opts.get("stele_point") or [0.210, 0.455]),
                 "entry": list(opts.get("stele_entry") or [35, 24]),
                 "walk": list(opts.get("stele_walk") or [25, 26]),
                 "nudge_units": opts.get("stele_nudge_units", 10),
@@ -708,6 +845,36 @@ class ChainRunner:
             sell_mod._esc(hwnd, who, self._gate, quiet, retries=2)
         except Exception:  # noqa: BLE001
             pass
+
+    def _release_others(self, hwnd: int, who: str, state: dict[str, bool]) -> None:
+        """按一下 V 把藏起来的别的角色放出来（跑楼层之前 / 中途失败时兜底）。
+
+        V 是**开关**：重生段按下去是「藏」，再按一下才是「放」。所以这里只在
+        `state['others_hidden']` 为真时才按，按完立刻把标记清掉 —— 同一趟里
+        被调用两次也不会把路人又藏回去（段内重试、收尾兜底都会走这里）。
+
+        按不进去不算致命：留一句提示让人自己按一下，流程照旧往下走。
+        """
+        if not state.get("others_hidden"):
+            return
+        key = sell_mod.HIDE_KEY
+        if not hwnd:
+            state["others_hidden"] = False
+            self._emit("log", f"{who}：没拿到游戏窗口，角色显示自己按 {key} 还原一下")
+            return
+        try:
+            walk.ensure_front(hwnd)
+            ok, how = keypress.send_key(hwnd, key)
+        except Exception as exc:  # noqa: BLE001
+            self._emit("log", f"{who}：还原角色显示失败（{exc}）")
+            return
+        if ok and "窗口消息" not in how:
+            state["others_hidden"] = False
+            self._emit("action", f"{who}：按 {key} 把别的角色放出来")
+        else:
+            self._emit(
+                "log", f"{who}：没能自动还原角色显示（{how}），自己按一下 {key}"
+            )
 
     def _drive(self, runner, pid: int, options: dict[str, object]) -> bool:
         """同步驱动一个段：转发日志，等它结束；出错 / 被叫停就返回 False。

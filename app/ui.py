@@ -11,8 +11,8 @@ import tkinter as tk
 from tkinter import ttk
 
 from . import (
-    APP_NAME, __version__, automation, config, keypress, runlog, scanner, theme,
-    vision,
+    APP_NAME, __version__, automation, changelog, config, keypress, runlog,
+    scanner, theme, vision,
 )
 from .keyrunner import KeyRunner
 from .sell import SellRunner
@@ -220,6 +220,7 @@ class App(tk.Tk):
         links.grid(row=0, column=1, sticky="e", padx=(0, self.px(16)))
         self._doc_link(links, "流程说明", "流程说明.html")
         self._doc_link(links, "使用说明", "使用说明.html")
+        self._changelog_link(links)
         self._text_link(
             links, "关于 · 捐赠", self._show_about, color=theme.AMBER,
         )
@@ -250,6 +251,328 @@ class App(tk.Tk):
             "<Leave>", lambda _e, w=label, c=color: w.configure(fg=c),
         )
         return label
+
+    # ------------------------------------------------------------ 更新日志下拉
+
+    # 下拉的尺寸（逻辑像素，会乘 DPI 缩放）
+    CL_WIDTH = 560
+    CL_HEIGHT = 430
+
+    def _changelog_link(self, parent: tk.Misc) -> None:
+        """表头的「更新日志」：鼠标移上去看每次更新，点一下把下拉固定住。
+
+        约定（用户 2026-12-05）：悬停展开、点击固定、再点一下或按 Esc 收起；
+        内容来自 `app/changelog.py`（每次发版在列表最上面加一条），顺序倒序。
+        """
+        self._cl_pop: tk.Toplevel | None = None
+        self._cl_pinned = False
+        self._cl_hide_job: str | None = None
+        self._cl_click_id: str | None = None
+        self._cl_esc_id: str | None = None
+        self._cl_focus_id: str | None = None
+        self._cl_hint: tk.Label | None = None
+        self._cl_canvas: tk.Canvas | None = None
+
+        self._cl_label = self._text_link(parent, "更新日志", self._cl_toggle)
+        self._cl_label.bind("<Enter>", lambda _e: self._cl_enter(), add="+")
+        self._cl_label.bind("<Leave>", lambda _e: self._cl_leave(), add="+")
+        # 窗口移动 / 缩放时下拉跟着走
+        self.bind("<Configure>", self._cl_layout, add="+")
+
+    def _cl_alive(self) -> bool:
+        pop = getattr(self, "_cl_pop", None)
+        try:
+            return bool(pop is not None and pop.winfo_exists())
+        except tk.TclError:
+            return False
+
+    def _cl_enter(self) -> None:
+        self._cl_cancel_hide()
+        if not self._cl_alive():
+            self._cl_show()
+
+    def _cl_leave(self) -> None:
+        if getattr(self, "_cl_pinned", False):
+            return
+        self._cl_hide_soon()
+
+    def _cl_hide_soon(self) -> None:
+        self._cl_cancel_hide()
+        self._cl_hide_job = self.after(260, self._cl_close)
+
+    def _cl_cancel_hide(self) -> None:
+        job = getattr(self, "_cl_hide_job", None)
+        if job:
+            try:
+                self.after_cancel(job)
+            except tk.TclError:
+                pass
+        self._cl_hide_job = None
+
+    def _cl_toggle(self) -> None:
+        """点一下固定住，再点一下收起。"""
+        if getattr(self, "_cl_pinned", False):
+            self._cl_close()
+            return
+        self._cl_show()
+        if not self._cl_alive():
+            return
+        self._cl_pinned = True
+        self._cl_cancel_hide()
+        self._cl_hint_text("已固定：再点「更新日志」或按 Esc 收起")
+        try:
+            self._cl_pop.configure(
+                highlightthickness=1, highlightbackground=theme.AMBER
+            )
+            self._cl_label.configure(fg=theme.AMBER)
+        except tk.TclError:
+            pass
+        # 固定时，点窗口别处 / 切到别的程序（比如回游戏里）也收起
+        self._cl_click_id = self.bind("<Button-1>", self._cl_app_click, add="+")
+        self._cl_focus_id = self.bind("<FocusOut>", self._cl_focus_out, add="+")
+
+    def _cl_app_click(self, event) -> None:
+        if not (getattr(self, "_cl_pinned", False) and self._cl_alive()):
+            return
+        try:
+            widget = self.winfo_containing(event.x_root, event.y_root)
+        except tk.TclError:
+            widget = None
+        if widget is None:
+            return
+        if widget is self._cl_label:
+            return
+        try:
+            if widget.winfo_toplevel() is self._cl_pop:
+                return
+        except tk.TclError:
+            pass
+        self._cl_close()
+
+    def _cl_focus_out(self, event) -> None:
+        """焦点离开本程序（比如点回游戏）就把固定的下拉收起来，别挡在游戏画面上。"""
+        if not getattr(self, "_cl_pinned", False) or event.widget is not self:
+            return
+        try:
+            focus = self.focus_get()
+        except (tk.TclError, KeyError):
+            focus = None
+        if focus is not None:
+            try:
+                if focus.winfo_toplevel() in (self, getattr(self, "_cl_pop", None)):
+                    return
+            except tk.TclError:
+                pass
+        self._cl_close()
+
+    def _cl_close(self) -> None:
+        self._cl_cancel_hide()
+        self._cl_pinned = False
+        if getattr(self, "_cl_click_id", None):
+            try:
+                self.unbind("<Button-1>", self._cl_click_id)
+            except tk.TclError:
+                pass
+            self._cl_click_id = None
+        if getattr(self, "_cl_focus_id", None):
+            try:
+                self.unbind("<FocusOut>", self._cl_focus_id)
+            except tk.TclError:
+                pass
+            self._cl_focus_id = None
+        if getattr(self, "_cl_esc_id", None):
+            try:
+                self.unbind("<Escape>", self._cl_esc_id)
+            except tk.TclError:
+                pass
+            self._cl_esc_id = None
+        pop, self._cl_pop = getattr(self, "_cl_pop", None), None
+        if pop is not None:
+            try:
+                pop.destroy()
+            except tk.TclError:
+                pass
+        try:
+            self._cl_label.configure(fg=theme.BLUE)
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _cl_layout(self, _event=None) -> None:
+        """贴在这枚按钮右下方；下面放不下就翻到上面，左右不越出屏幕。"""
+        if not self._cl_alive():
+            return
+        if _event is not None and getattr(_event, "widget", None) is not self:
+            return
+        pop, lbl = self._cl_pop, self._cl_label
+        px = self.px
+        width = px(self.CL_WIDTH)
+        height = min(px(self.CL_HEIGHT), int(self.winfo_screenheight() * 0.62))
+        try:
+            pop.geometry(f"{width}x{height}")
+            pop.update_idletasks()
+            x = lbl.winfo_rootx() + lbl.winfo_width() - width
+            y = lbl.winfo_rooty() + lbl.winfo_height() + px(8)
+        except tk.TclError:
+            return
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        if y + height > sh - px(8):
+            y = max(px(8), lbl.winfo_rooty() - height - px(8))
+        x = max(px(8), min(x, sw - width - px(8)))
+        try:
+            pop.geometry(f"{width}x{height}+{x}+{y}")
+        except tk.TclError:
+            pass
+
+    def _cl_show(self) -> None:
+        if self._cl_alive():
+            self._cl_layout()
+            return
+        px = self.px
+        pop = tk.Toplevel(self)
+        pop.withdraw()
+        pop.overrideredirect(True)
+        pop.configure(bg=theme.SURFACE, highlightthickness=1,
+                      highlightbackground=theme.BORDER)
+        try:
+            pop.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        self._cl_pop = pop
+        self._cl_pinned = False
+
+        head = tk.Frame(pop, bg=theme.SURFACE)
+        head.pack(fill="x", padx=px(16), pady=(px(12), px(6)))
+        tk.Label(
+            head, text="更新日志", bg=theme.SURFACE, fg=theme.TEXT,
+            font=(self._family, 11, "bold"),
+        ).pack(anchor="w")
+        self._cl_hint = tk.Label(
+            head, text=self._cl_subtitle(), bg=theme.SURFACE, fg=theme.DIM,
+            font=(self._family, 8),
+        )
+        self._cl_hint.pack(anchor="w", pady=(px(3), 0))
+
+        body = tk.Frame(pop, bg=theme.SURFACE)
+        body.pack(fill="both", expand=True, padx=(px(16), px(8)),
+                  pady=(0, px(10)))
+        canvas = tk.Canvas(body, bg=theme.SURFACE, highlightthickness=0, bd=0)
+        bar = ttk.Scrollbar(
+            body, orient="vertical", style="Dark.Vertical.TScrollbar",
+            command=canvas.yview,
+        )
+        canvas.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        inner = tk.Frame(canvas, bg=theme.SURFACE)
+        window = canvas.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind(
+            "<Configure>",
+            lambda _e: canvas.configure(scrollregion=canvas.bbox("all")),
+        )
+        canvas.bind(
+            "<Configure>",
+            lambda e: canvas.itemconfigure(window, width=e.width),
+        )
+        self._cl_canvas = canvas
+
+        wrap = px(self.CL_WIDTH) - px(76)
+        for entry in changelog.entries():
+            self._cl_block(inner, entry, wrap)
+
+        pop.bind("<Enter>", lambda _e: self._cl_cancel_hide(), add="+")
+        pop.bind("<Leave>", lambda _e: self._cl_leave(), add="+")
+        pop.bind("<Escape>", lambda _e: self._cl_close(), add="+")
+        # 下拉没有焦点（不抢游戏 / 主窗口的焦点），所以 Esc 挂在主窗口上也收一份
+        if not self._cl_esc_id:
+            self._cl_esc_id = self.bind(
+                "<Escape>", lambda _e: self._cl_close(), add="+"
+            )
+        self._cl_wheel_on(pop)
+
+        self._cl_layout()
+        try:
+            pop.deiconify()
+            pop.lift()
+        except tk.TclError:
+            pass
+
+    def _cl_subtitle(self) -> str:
+        rows = changelog.entries()
+        newest = changelog.latest()
+        return (
+            f"共 {len(rows)} 个版本 · 最新 v{newest} · 鼠标移开自动收起，点一下固定"
+        )
+
+    def _cl_hint_text(self, suffix: str) -> None:
+        if self._cl_hint is not None:
+            try:
+                self._cl_hint.configure(
+                    text=f"共 {len(changelog.entries())} 个版本 · {suffix}"
+                )
+            except tk.TclError:
+                pass
+
+    def _cl_wheel_on(self, widget: tk.Misc) -> None:
+        """滚轮：下拉里每个子控件都要单独绑（不然鼠标停在文字上就不滚）。"""
+        try:
+            widget.bind("<MouseWheel>", self._cl_wheel, add="+")
+        except tk.TclError:
+            return
+        for child in widget.winfo_children():
+            self._cl_wheel_on(child)
+
+    def _cl_wheel(self, event) -> str:
+        if self._cl_alive() and self._cl_canvas is not None:
+            try:
+                self._cl_canvas.yview_scroll(
+                    -1 if getattr(event, "delta", 0) > 0 else 1, "units"
+                )
+            except tk.TclError:
+                pass
+        return "break"
+
+    def _cl_block(self, parent: tk.Misc, entry: dict, wrap: int) -> None:
+        """一条版本：版本号 + 日期 + 若干行「改了什么」。"""
+        px = self.px
+        version = str(entry.get("version", ""))
+        current = version == __version__
+
+        box = tk.Frame(parent, bg=theme.SURFACE)
+        box.pack(fill="x", pady=(0, px(12)))
+
+        line = tk.Frame(box, bg=theme.SURFACE)
+        line.pack(fill="x")
+        tk.Label(
+            line, text=f"v{version}", bg=theme.SURFACE,
+            fg=theme.GREEN if current else theme.BLUE,
+            font=(self._family, 10, "bold"),
+        ).pack(side="left")
+        if current:
+            tk.Label(
+                line, text="当前版本", bg=theme.GREEN_BG, fg=theme.GREEN,
+                font=(self._family, 8), padx=px(6), pady=px(1),
+            ).pack(side="left", padx=(px(8), 0))
+        tk.Label(
+            line, text=str(entry.get("date", "")), bg=theme.SURFACE,
+            fg=theme.DIM, font=(self._family, 8),
+        ).pack(side="left", padx=(px(10), 0))
+
+        for item in entry.get("items", []) or []:
+            row = tk.Frame(box, bg=theme.SURFACE)
+            row.pack(fill="x", pady=(px(4), 0))
+            tk.Label(
+                row, text="·", bg=theme.SURFACE, fg=theme.DIM,
+                font=(self._family, 9),
+            ).pack(side="left", anchor="n", padx=(0, px(2)))
+            tk.Label(
+                row, text=str(item), bg=theme.SURFACE, fg=theme.MUTED,
+                font=(self._family, 9), justify="left", anchor="w",
+                wraplength=wrap,
+            ).pack(side="left", fill="x", expand=True, anchor="w")
+
+        tk.Frame(box, bg=theme.BORDER, height=1).pack(
+            fill="x", pady=(px(10), 0)
+        )
 
     def _show_about(self) -> None:
         """作者署名、开源与免责声明、捐赠收款码。已经开着就抬到前面。"""
@@ -818,6 +1141,16 @@ class App(tk.Tk):
         ):
             self.log_text.tag_configure(tag, foreground=color)
 
+        # 一个角色整趟跑完时那一行要够醒目（用户约定 2026-12-05）：
+        # 日志框只有 4 行高，普通字号 / 颜色混在里面根本找不出来，
+        # 所以单独用加粗大一号 + 上下留白画出来。
+        for tag, color in (("milestone", theme.GREEN),
+                           ("milestone_bad", theme.RED)):
+            self.log_text.tag_configure(
+                tag, foreground=color, font=(self._family, 10, "bold"),
+                spacing1=self.px(5), spacing3=self.px(5),
+            )
+
         # 卡片脚：一行常驻的署名 + 免责提示，右边挂着捐赠入口
         footer = tk.Frame(card, bg=theme.SURFACE)
         footer.grid(row=2, column=0, sticky="ew", padx=self.px(16),
@@ -984,6 +1317,9 @@ class App(tk.Tk):
             self._log(str(payload), "on" if kind == "action" else "info")
         elif kind == "error":
             self._log(str(payload), "error")
+        elif kind in ("milestone", "milestone_bad"):
+            # 角色跑完 / 没跑完的那一行：两边加长横线，加粗放大，扫一眼就能看到
+            self._log(f"━━━━━ {payload} ━━━━━", kind)
         elif kind == "arrived":
             who, info = payload  # type: ignore[misc]
             self._log(f"{who}：所在位置 {info}", "on")
@@ -1655,8 +1991,9 @@ class App(tk.Tk):
             )
         self._log(
             "zz清垃圾：显示窗口 → 读 Y 记下起步在第几层 → 停止挂机 →"
-            f" 死亡回城（按 {self.cfg.death_key} 自杀 → 等死亡弹窗 →"
-            " 点「去与阎王谈判」复活到主城 → 走位）→ 卖垃圾 →"
+            f" 死亡回城（每 {self.cfg.death_press_wait:g} 秒按一次"
+            f" {self.cfg.death_key} 自杀，不限次数、按到死为止 →"
+            " 等死亡弹窗 → 点「去与阎王谈判」复活到主城 → 走位）→ 卖垃圾 →"
             " 石碑 → 进屋跳跃 + 传送 → 回到蜘蛛洞六后"
             f" 跑回起步那一层 → 往旁边挪 {self.cfg.tower_shift} 格 → 点「开始」"
             " → 点「隐藏」收起窗口",

@@ -57,8 +57,33 @@ DEATH_PANEL_ON = 0.12
 # ---------------------------------------------------------------- 阎王殿
 # 名字牌贴在阎王脚边，能点的是上面那一块身体；倍数 × 牌高，逐个试
 YAMA_NAME = "阎王"
-YAMA_ROI = (0.04, 0.06, 0.99, 0.90)
+# 上边界 0.12：右上角地图栏（y≈0.09）里那块字也叫「阎王殿」，实测会被认成
+# 「间王股（116,20）」，压在 ROI 里纯属干扰，抬上来就干净了。
+# 下边界 0.86：再往下是左下角聊天框，那里面也可能蹦出带「王」的字。
+YAMA_ROI = (0.04, 0.12, 0.99, 0.86)
 YAMA_LIFTS = (2.0, 3.0, 1.2)
+
+# 「阎」这个字用像素字体画出来，OCR 基本认不对（实测 2026-12-05：名字牌上的
+# 「阎王」被认成 **「图王」**，地图上的「阎王殿」被认成「间王股」）。所以不能
+# 只认「阎王」两个字，得放宽成「以王结尾的 2~3 个字」（用户建议）——
+# 「阎王 / 间王 / 图王 / 阁王」都能进来。
+YAMA_TAIL = "王"
+YAMA_MIN_SCORE = 0.5
+# 这些词里含「王」但不是阎王，宽松匹配时排掉（防「龙王」「王子」之类）
+YAMA_NOT = ("无常", "殿", "朝", "国", "府", "子", "爷", "龙王")
+
+# 阎王殿里最好认的标志（用户建议 2026-12-05）：黑无常 / 白无常 那两块橙底
+# 名字牌实测 score = 1.00，一万次都认得出来，拿它判断「人已经站进阎王殿了」，
+# 比认「阎王」靠谱得多。找不到阎王时靠它把错误说清楚：是没进门，还是字认错。
+HALL_MARKERS = ("黑无常", "白无常", "阎王殿")
+
+# 名字牌彻底认不出来时的最后一档：拿「白无常」当参照点，按实测偏移推算阎王
+# 身上该点哪儿（白无常 → 阎王 ≈ 右 0.36 屏、下 0.44 屏，2026-12-05 实测）。
+# 只剩黑无常认得出时也能凑：它比白无常靠左 77px（≈0.12 屏），横坐标补回来再推。
+GUARD_ANCHOR = "白无常"
+GUARD_MATE = "黑无常"
+GUARD_GAP = 0.12
+YAMA_FROM_GUARD = (0.36, 0.44)
 
 # 右键阎王之后那个窗口（实测 x 0.33~0.76、y 0.32~0.78），第一行就是「复活到主城」
 REVIVE_LINE = "复活到主城"
@@ -102,7 +127,7 @@ def _has_death(blocks: list[locate.Block]) -> bool:
     """画面里有死亡提示框的任何字样。"""
     for block in blocks:
         text = _norm(block.text)
-        if any(_norm(marker) in text for marker in DEATH_MARKERS):
+        if any(locate.similar(text, _norm(m)) for m in DEATH_MARKERS):
             return True
     return False
 
@@ -117,7 +142,7 @@ def _death_candidates(blocks: list[locate.Block]) -> list[locate.Block]:
     hits: list[locate.Block] = []
     for block in blocks:
         text = _norm(block.text)
-        if not any(_norm(marker) in text for marker in DEATH_MARKERS):
+        if not any(locate.similar(text, _norm(m)) for m in DEATH_MARKERS):
             continue
         if any(word in text for word in DEATH_BUTTON_SKIP):
             continue
@@ -139,6 +164,28 @@ def _panel_on(hwnd: int) -> bool | None:
 
 
 # ---------------------------------------------------------------- 对外两步
+
+
+def looks_dead(hwnd: int) -> str:
+    """轻量探一次「是不是躺下了」，返回一句人能看懂的原因（活着/判不了返回空串）。
+
+    给「读不到坐标」这种失败收尾用：实测（2026-12-05）石碑那段连挂 5 次，
+    真因是角色半路死了 —— 死亡遮罩把整个画面压暗，右上角地图栏一起糊掉，
+    `read_coords` 只会一直说「读不到」。这条判断只做一次像素 + 一次 OCR，
+    不到 1 秒，专门用来把「读不到」翻译成「角色死了」。
+    """
+    panel = _panel_on(hwnd)
+    if panel is False:
+        return ""
+    if panel is None:
+        return ""
+    try:
+        blocks, _ = _blocks(hwnd, DEATH_ROI)
+    except Exception:  # noqa: BLE001
+        return ""
+    if _has_death(blocks):
+        return f"画面上有死亡提示框（{locate.describe(blocks, limit=4)}）"
+    return ""
 
 
 def probe_death(
@@ -246,7 +293,7 @@ def _button_beside_death_guard(blocks: list[locate.Block]):
     那颗的中间偏左，点得着。
     """
     for block in blocks:
-        if "免死金牌" in _norm(block.text):
+        if locate.similar(_norm(block.text), "免死金牌"):
             return block.right + max(8.0, block.width * 0.45), float(block.cy)
     return None
 
@@ -343,26 +390,78 @@ def _click_confirm_if_any(
     return True
 
 
-def _find_yama(
-    hwnd: int, stop: threading.Event, timeout: float = 8.0, interval: float = 0.5,
-):
-    """找阎王的名字牌（取最靠下的那块：上面的可能是窗口标题 / 墙上匾额）。
+def _is_yama(block: locate.Block, cw: int = 0, ch: int = 0) -> bool:
+    """这块文字像不像阎王的名字牌。
 
-    直接认字比对，不走 locate.find 的精确匹配 —— 名字牌也可能被认成「间王」。
+    实测（2026-12-05，真机截图）：「阎王」两个字被 OCR 认成 **「图王」**，
+    所以判断放宽成——**以「王」结尾的 2~3 个字**都算（「阎王 / 图王 / 阁王」）。
+    地图名「阎王殿」是三个字但结尾是「殿」，不会误命中。
+
+    再挡一层：左下角聊天框（x 很左、y 很下）里出现带「王」的字一律不算，
+    那块区域是刷屏的地方，不是名字牌。
+    """
+    text = _norm(block.text)
+    if not text or len(text) > 3:
+        return False
+    if any(word in text for word in YAMA_NOT):
+        return False
+    if cw and ch and block.cx < cw * 0.30 and block.top > ch * 0.70:
+        return False          # 聊天框那片
+    if locate.similar(text, _norm(YAMA_NAME)):
+        return True
+    return text.endswith(YAMA_TAIL) and block.score >= YAMA_MIN_SCORE
+
+
+def _best_yama(hits: list[locate.Block]) -> locate.Block:
+    """从几个候选里挑最像阎王的：先把「正好认出阎王」的排在前面，
+    其次取**最靠下**的那块（名字牌在脚边，比窗口标题 / 墙上匾额都低）。"""
+    want = _norm(YAMA_NAME)
+    return max(hits, key=lambda b: (
+        1 if locate.similar(_norm(b.text), want) else 0,
+        b.top,
+        -b.score,
+    ))
+
+
+def _hall_marks(blocks: list[locate.Block]) -> list[str]:
+    """画面里认到了哪些阎王殿的标志物（黑无常 / 白无常 / 阎王殿）。"""
+    found: list[str] = []
+    for block in blocks:
+        text = _norm(block.text)
+        for marker in HALL_MARKERS:
+            if locate.similar(text, _norm(marker)):
+                if marker not in found:
+                    found.append(marker)
+                break
+    return found
+
+
+def _find_yama(
+    hwnd: int, stop: threading.Event, timeout: float = 12.0, interval: float = 0.5,
+):
+    """找阎王的名字牌。
+
+    返回 (名字牌 | None, 截图尺寸, 最后一帧认到的所有文字块) —— 最后一项是给
+    报错用的：找不到的时候得让人看见「到底认到了什么」，否则只能瞎猜。
+
+    timeout 给到 12 秒是因为点完「去与阎王谈判」到人真正站进阎王殿有一段过场，
+    太早 OCR 只是对着还在加载的画面白认字。
     """
     deadline = time.monotonic() + max(0.5, timeout)
-    want = _norm(YAMA_NAME)
     size = (0, 0)
+    last: list[locate.Block] = []
     while True:
         try:
             blocks, size = _blocks(hwnd, YAMA_ROI)
         except Exception:  # noqa: BLE001
             blocks = []
-        hits = [b for b in blocks if _norm(b.text) == want]
+        last = blocks
+        cw, ch = size
+        hits = [b for b in blocks if _is_yama(b, cw, ch)]
         if hits:
-            return max(hits, key=lambda b: (b.top, -b.score)), size
+            return _best_yama(hits), size, blocks
         if time.monotonic() >= deadline or stop.is_set():
-            return None, size
+            return None, size, last
         time.sleep(max(0.2, interval))
 
 
@@ -379,7 +478,7 @@ def _find_revive_line(
             blocks = []
         hits = [
             b for b in blocks
-            if any(_norm(marker) in _norm(b.text) for marker in REVIVE_MARKERS)
+            if any(locate.similar(_norm(b.text), _norm(m)) for m in REVIVE_MARKERS)
             and not any(word in b.text for word in REVIVE_SKIP)
         ]
         if hits:
@@ -393,17 +492,20 @@ def _open_yama_window(
     hwnd: int, who: str, stop: threading.Event, emit: Emit,
 ):
     """右键阎王，直到窗口弹出来；返回 (第一行文字块, 截图尺寸)。"""
+    seen: list[locate.Block] = []
+    size = (0, 0)
+    missing = False
     for attempt, lift in enumerate(YAMA_LIFTS, 1):
         # 每次都重新找一遍名字牌：上一次要是点空了，角色会走到那个点上，
         # 画面跟着滚，沿用旧坐标就会点偏
-        block, size = _find_yama(hwnd, stop, timeout=8.0 if attempt == 1 else 4.0)
+        block, size, seen = _find_yama(
+            hwnd, stop, timeout=12.0 if attempt == 1 else 6.0,
+        )
         if block is None:
-            emit(
-                "error",
-                f"{who}：阎王殿里没找到「{YAMA_NAME}」的名字牌"
-                "（是不是还没进阎王殿？）",
-            )
-            return None
+            # 名字牌彻底认不出来：不再傻等，改用黑白无常当锚点推一次（见下）
+            _report_no_yama(who, emit, seen)
+            missing = True
+            break
         cw, ch = size
         # 名字牌贴在脚边，真正的可点区域在它上面
         px = block.cx
@@ -423,8 +525,108 @@ def _open_yama_window(
             emit("log", f"{who}：阎王的窗口开了，第一行是 {line}")
             return line, size
         emit("log", f"{who}：窗口没弹出来，换个位置再点一次")
-    emit("error", f"{who}：右键「{YAMA_NAME}」之后没等到「{REVIVE_LINE}」那一行")
+
+    # 最后一档（用户建议 2026-12-05）：名字牌被角色 / 特效挡住时干脆认不出来，
+    # 但黑无常 / 白无常那两块橙牌实测 score = 1.00，几乎不可能认错。它们和阎王
+    # 都钉在同一个场景上，同一镜头里相对位置是固定的，所以拿白无常当锚点推。
+    # 只有「压根没认出名字牌」才走这一档 —— 认出来了却点不开窗口时，推算点和
+    # 刚才点的位置几乎重合，再点一次纯属白等。
+    point = _yama_beside_guards(seen, size) if missing else None
+    if point is not None:
+        cw, ch = size
+        emit(
+            "log",
+            f"{who}：改用黑白无常当参照点推算阎王的位置 ({int(point[0])}, {int(point[1])})，"
+            "右键一次试试",
+        )
+        ok, how = mouse.click(
+            hwnd, cw, ch, point[0], point[1], "right", restore=False,
+        )
+        if ok:
+            mouse.park(hwnd)
+            if stop.wait(0.9):
+                return None
+            line, size = _find_revive_line(hwnd, stop, timeout=4.5)
+            if line is not None:
+                emit("log", f"{who}：阎王的窗口开了（推算点也点中了），第一行是 {line}")
+                return line, size
+    emit("error", f"{who}：右键阎王之后没等到「{REVIVE_LINE}」那一行")
     return None
+
+
+def _yama_beside_guards(
+    seen: list[locate.Block], size: tuple[int, int],
+) -> tuple[float, float] | None:
+    """用「白无常」（或「黑无常」）的位置推算阎王身上该点哪儿。
+
+    实测（2026-12-05 真机截图，638×510）：白无常名字牌在 (0.44, 0.20)，
+    阎王身体的可点区域在 (0.80, 0.64)，两者差「右 0.36 屏、下 0.44 屏」。
+    这张图是同一个镜头，画面滚动时两者一起移动，所以偏移不变。
+    黑无常在那张图里比白无常靠左 77px（≈ 0.12 屏），所以拿它当锚点时横坐标
+    再补上这一段。
+    """
+    cw, ch = size
+    if not cw or not ch:
+        return None
+    anchor = _guard_anchor(seen)
+    if anchor is None:
+        return None
+    block, (dx, dy) = anchor
+    return (block.cx + cw * dx, block.cy + ch * dy)
+
+
+def _guard_anchor(
+    seen: list[locate.Block],
+) -> tuple[locate.Block, tuple[float, float]] | None:
+    """从画面里挑出当锚点的那个无常，返回 (它, 到阎王的偏移)。
+
+    这里不能直接 `similar(白无常)`：「黑无常」和「白无常」只差中间一个字，
+    模糊匹配两个都命中，而两块牌在画面上左右差 0.12 屏 —— 拿黑无常当白无常，
+    推算点会整体左移，右键就落到阎王旁边的空地上了。所以先按颜色字分家：
+    带「黑」的当黑无常，带「白」的才当白无常，白无常优先。
+    """
+    white: locate.Block | None = None
+    black: locate.Block | None = None
+    for block in seen:
+        text = _norm(block.text)
+        if "黑" in text:
+            if black is None and locate.similar(text, _norm(GUARD_MATE)):
+                black = block
+        elif "白" in text:
+            if white is None and locate.similar(text, _norm(GUARD_ANCHOR)):
+                white = block
+    if white is not None:
+        return white, YAMA_FROM_GUARD
+    if black is not None:
+        return black, (YAMA_FROM_GUARD[0] + GUARD_GAP, YAMA_FROM_GUARD[1])
+    return None
+
+
+def _report_no_yama(who: str, emit: Emit, seen: list[locate.Block]) -> None:
+    """没找到阎王时，把「到底认到了什么」写进日志。
+
+    分成两种情况说清楚，省得下次又对着一句「没找到」瞎猜：
+    - 认到了黑无常 / 白无常 / 阎王殿 → 人已经在殿里，是名字牌被认错了；
+    - 什么都没认到 → 大概率还没从死亡界面传过来。
+
+    这里故意只用 `log` 不用 `error`：后面还有一档「按白无常推算着点」的兜底，
+    真正成败要等兜底跑完才知道 —— 提前报 error 会让 chain 把这一段判成失败，
+    哪怕兜底点中了也白搭。
+    """
+    marks = _hall_marks(seen)
+    detail = locate.describe(seen, limit=8) or "（一个字都没认到）"
+    if marks:
+        emit(
+            "log",
+            f"{who}：人已经在阎王殿了（认到{'、'.join(marks)}），"
+            f"但没认出阎王的名字牌 —— 这一帧认到的字：{detail}",
+        )
+    else:
+        emit(
+            "log",
+            f"{who}：没认出阎王的名字牌，也没看到黑无常 / 白无常，"
+            f"可能还没传进来 —— 这一帧认到的字：{detail}",
+        )
 
 
 def _landing(hwnd: int) -> vision.MapInfo | None:
