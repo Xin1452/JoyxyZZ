@@ -20,8 +20,7 @@
 轮询（每 N 分钟自动跑一次一条龙）只在图形界面里，用工具栏的「轮询」开关 +
 「每 N 分钟」设置，状态存在 config.json 的 poll_enabled / poll_interval_min。
 
-延迟开跑（chain_delay_enabled / chain_delay_sec）和抓图通道（grab_print_only）
-都读 config.json：前者让 --chain 也先等几秒再动手，后者强制只用相机 A 抓图。
+抓图通道（grab_print_only）读 config.json：设成 true 就强制只用相机 A 抓图。
 """
 
 from __future__ import annotations

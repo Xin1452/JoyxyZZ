@@ -74,7 +74,5 @@
   "sell_skill_equip": "F",
   "sell_skill_after": "W",
   "sell_mount_key": "D",
-  "chain_delay_enabled": false,
-  "chain_delay_sec": 10.0,
   "grab_print_only": false
 }

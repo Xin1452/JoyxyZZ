@@ -115,11 +115,6 @@ class Config:
     poll_enabled: bool = False         # 默认关，点一下「轮询：关」才开
     poll_interval_min: int = POLL_DEFAULT   # 默认 60 分钟 = 1 小时
 
-    # 延迟开跑：点「zz清垃圾」之后先干等这么多秒再动手，方便人趁这几秒去锁屏，
-    # 用来判断「锁屏到底有没有让鼠标键盘失效」（默认关，不影响正常使用）
-    chain_delay_enabled: bool = False
-    chain_delay_sec: float = 10.0      # 默认 10 秒，0~600
-
     # 抓图通道：默认 false = 先 PrintWindow（相机 A）不行再退回屏幕抓图（相机 B）。
     # 设成 true = 强制只用相机 A，屏幕关掉 / 锁屏时也照给（黑图也认），
     # 专门用来验证「熄屏后相机 A 还能不能拍到画面」
@@ -219,8 +214,6 @@ class Config:
         except (TypeError, ValueError):
             self.poll_interval_min = POLL_DEFAULT
         self.poll_interval_min = max(POLL_MIN, min(POLL_MAX, self.poll_interval_min))
-        self.chain_delay_enabled = bool(self.chain_delay_enabled)
-        self.chain_delay_sec = _clamp(self.chain_delay_sec, 0.0, 600.0, 10.0)
         self.grab_print_only = bool(self.grab_print_only)
         return self
 
@@ -383,10 +376,6 @@ def load() -> Config:
     cfg.poll_interval_min = data.get(
         "poll_interval_min", cfg.poll_interval_min
     )
-    cfg.chain_delay_enabled = bool(
-        data.get("chain_delay_enabled", cfg.chain_delay_enabled)
-    )
-    cfg.chain_delay_sec = data.get("chain_delay_sec", cfg.chain_delay_sec)
     cfg.grab_print_only = bool(data.get("grab_print_only", cfg.grab_print_only))
     return cfg.sanitize()
 
@@ -434,7 +423,8 @@ def save(cfg: Config) -> bool:
             except (OSError, json.JSONDecodeError):
                 existing = {}
         # 已经废弃的键顺手清掉，免得老版本 / 手工配置留着误导人
-        for stale in ("stele_nudge_px",):
+        # chain_delay_* 是 v1.28.0 撤掉的「延迟开跑」，老配置里还留着会自动清掉
+        for stale in ("stele_nudge_px", "chain_delay_enabled", "chain_delay_sec"):
             existing.pop(stale, None)
         existing.update(asdict(cfg))
         with open(tmp, "w", encoding="utf-8") as fh:

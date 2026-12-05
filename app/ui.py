@@ -137,12 +137,6 @@ class App(tk.Tk):
                 "（config.grab_print_only=true，用于熄屏 / 锁屏对比测试）",
                 "on",
             )
-        if self.cfg.chain_delay_enabled:
-            self._log(
-                f"延迟开跑是开启状态：点「zz清垃圾」后先等 "
-                f"{self.cfg.chain_delay_sec:.0f} 秒再动手",
-                "on",
-            )
         self._log(
             f"监控已启动 · 目标：{'、'.join(self.cfg.target_names)}"
             f" · 每 {self.cfg.refresh_interval} 秒刷新 · 日志 {runlog.FILENAME}",
@@ -535,39 +529,9 @@ class App(tk.Tk):
         opt_box.grid(row=1, column=3, sticky="w", padx=(self.px(14), 0),
                      pady=(self.px(8), 0))
 
-        # 延迟开跑：勾上之后点「zz清垃圾」先干等 N 秒再动手。
-        # 用户约定（2026-12-04）：他要趁这几秒去锁屏，用来看锁屏之后到底是
-        # 鼠标键盘失效、还是只有 OCR 拿不到画面。默认不勾，不影响正常使用。
-        delay_box = tk.Frame(opt_box, bg=theme.BG)
-        delay_box.pack(side="left")
-        self.delay_var = tk.BooleanVar(value=self.cfg.chain_delay_enabled)
-        self.chk_delay = tk.Checkbutton(
-            delay_box, text="延迟", variable=self.delay_var,
-            command=self._on_delay_toggle,
-            bg=theme.BG, fg=theme.AMBER if self.cfg.chain_delay_enabled else theme.MUTED,
-            selectcolor=theme.SURFACE_2,
-            activebackground=theme.BG, activeforeground=theme.TEXT,
-            font=(self._family, 9), bd=0, highlightthickness=0,
-        )
-        self.chk_delay.pack(side="left")
-
-        self.delay_sec_var = tk.StringVar(value=str(int(self.cfg.chain_delay_sec)))
-        self.delay_spin = tk.Spinbox(
-            delay_box, from_=0, to=600, increment=5, width=4, justify="center",
-            textvariable=self.delay_sec_var, command=self._on_delay_sec,
-            bg=theme.SURFACE_2, fg=theme.TEXT, buttonbackground=theme.SURFACE_2,
-            bd=0, highlightthickness=1, highlightbackground=theme.BORDER,
-            highlightcolor=theme.GREEN, font=(self._mono, 9),
-            disabledbackground=theme.SURFACE_2, disabledforeground=theme.DIM,
-            readonlybackground=theme.SURFACE_2,
-        )
-        self.delay_spin.pack(side="left", ipady=self.px(4), padx=(self.px(4), 0))
-        self.delay_spin.bind("<Return>", self._on_delay_sec)
-        self.delay_spin.bind("<FocusOut>", self._on_delay_sec)
-        tk.Label(
-            delay_box, text="秒后执行", bg=theme.BG, fg=theme.MUTED,
-            font=(self._family, 9),
-        ).pack(side="left", padx=(self.px(4), 0))
+        # 延迟开跑已按用户要求（2026-12-05）整个撤掉：界面上不再有勾选框，
+        # 点「zz清垃圾」立刻开始动作。老配置里的 chain_delay_* 两个键留着也无害，
+        # config 读的时候会忽略。原实现见 git 历史（v1.24.0 ~ v1.27.0）。
 
         # 卖垃圾看聊天框的间隔：卖蜘蛛垃圾、卖装备这**两趟共用**这一个数。
         # 用户约定（2026-12-05）：不要写死在代码里，界面上直接改，默认 10 秒。
@@ -630,36 +594,6 @@ class App(tk.Tk):
             "（卖蜘蛛垃圾和卖装备共用这一档）",
             "off",
         )
-
-    def _on_delay_toggle(self) -> None:
-        """勾 / 取消「延迟 N 秒后执行」，立刻写进配置。"""
-        self.cfg.chain_delay_enabled = bool(self.delay_var.get())
-        config.save(self.cfg)
-        self.chk_delay.configure(
-            fg=theme.AMBER if self.cfg.chain_delay_enabled else theme.MUTED
-        )
-        if self.cfg.chain_delay_enabled:
-            self._log(
-                f"已开启延迟：点「zz清垃圾」后先等 {self.cfg.chain_delay_sec:.0f} 秒"
-                " 再动手（这几秒里不碰鼠标键盘，可以趁这段时间锁屏）",
-                "on",
-            )
-        else:
-            self._log("已关闭延迟：点「zz清垃圾」立刻开跑", "off")
-
-    def _on_delay_sec(self, _event=None) -> None:
-        """延迟秒数改了：夹到 0~600 写回配置。"""
-        try:
-            value = float(self.delay_sec_var.get())
-        except (TypeError, ValueError):
-            value = self.cfg.chain_delay_sec
-        value = max(0.0, min(600.0, value))
-        self.delay_sec_var.set(str(int(value)))
-        if value == self.cfg.chain_delay_sec:
-            return
-        self.cfg.chain_delay_sec = value
-        config.save(self.cfg)
-        self._log(f"延迟时间改为 {value:.0f} 秒", "off")
 
     def _skill_entry(self, parent: tk.Misc, caption: str, field_name: str) -> None:
         """卖垃圾这一路上顺带按的键各配一个输入框（仙体 / 莲花咒 / 蜘蛛药 / 坐骑）。

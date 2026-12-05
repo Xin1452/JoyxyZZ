@@ -208,8 +208,6 @@ def options_from_config(cfg, who: str, stages=None) -> dict[str, object]:
         "retry_wait": cfg.retry_wait,
         # 起步读不到层数时才用界面上选的层数兜底
         "fallback_target": cfg.tower_target,
-        # 点下「zz清垃圾」之后先干等几秒再动手（方便人趁这几秒去锁屏做实验）
-        "delay": cfg.chain_delay_sec if cfg.chain_delay_enabled else 0.0,
     }
     if stages is not None:
         opts["stages"] = list(stages)
@@ -349,16 +347,6 @@ class ChainRunner:
             except Exception as exc:  # noqa: BLE001
                 self._emit("error", f"{label}：生成配置失败：{exc}")
                 opts = {}
-            # ⓪ 延迟开跑：点下按钮之后先什么都不碰，等 N 秒再动鼠标键盘。
-            #    用户约定（2026-12-04）：他会在这几秒里锁屏，用来看「锁屏之后鼠标
-            #    键盘还能不能用、相机 A 还能不能抓到画面」。整批只等一次。
-            if index == 1:
-                try:
-                    delay = float(opts.get("delay") or 0.0)
-                except (TypeError, ValueError):
-                    delay = 0.0
-                if delay > 0 and not self._delay_start(delay):
-                    return
             if not self._run_one(pid, hint, opts):
                 failed.append(label)
             if self._stop.is_set():
@@ -635,32 +623,6 @@ class ChainRunner:
                 return True
             time.sleep(0.12)
         return self._stop.is_set()
-
-    def _delay_start(self, seconds: float) -> bool:
-        """延迟开跑倒计时；返回 False 表示被「停止」叫停，整批不跑。
-
-        这几十秒里**不碰鼠标键盘、也不点草球伴侣**，人可以从容地锁屏。倒计时每秒
-        写一条日志，回来翻 zz.log 就知道程序是哪一刻真正开始动作的；暂停能冻住
-        倒计时（不扣时间），停止立刻退出。
-        """
-        left = int(round(seconds))
-        self._emit(
-            "action",
-            f"延迟 {left} 秒后开始：这 {left} 秒内不碰鼠标键盘，"
-            "现在可以去锁屏 / 走开（倒计时每秒记一条日志）",
-        )
-        if left <= 0:
-            return not self._stop.is_set()
-        while left > 0:
-            if self._gate.wait(1.0):
-                self._emit("log", "延迟等待中被叫停，zz清垃圾不跑了")
-                return False
-            left -= 1
-            if left > 0:
-                self._emit("log", f"还有 {left} 秒开始")
-            else:
-                self._emit("action", "延迟结束，现在开始动手")
-        return not self._stop.is_set()
 
     def _probe_and_report(self, hwnd: int, who: str) -> None:
         """两条抓图通道各试一次，把「现在能不能看清画面」写进日志。

@@ -83,7 +83,6 @@
   <tr><td class="k">第一行按钮</td><td><code>zz清垃圾</code>（绿色）、<code>暂停 / 继续</code>、<code>停止</code>，
     右边三个输入框是卖垃圾时顺带放的技能：<code>仙体 [Q]</code>、<code>莲花咒 [F]</code>、<code>蜘蛛药 [W]</code></td></tr>
   <tr><td class="k">第二行</td><td><code>轮询：关/开</code>、<code>每 [60] 分钟</code>、右边「距下次 mm:ss」倒计时；
-    <code>延迟 [10] 秒后执行</code>；
     <code>卖垃圾每 [10] 秒看聊天框</code>（卖蜘蛛垃圾和卖装备<strong>共用</strong>这一档，2~60 秒，回车或点别处生效）</td></tr>
   <tr><td class="k">下方日志</td><td>每一步都带时间戳，红字是错误、绿字是完成；同样的内容也写进 <code>zz.log</code></td></tr>
 </table>
@@ -143,8 +142,7 @@
 <h2>七、日志在哪</h2>
 <p>界面上关掉就没了，所以每条日志都同时追加到软件目录的 <code>zz.log</code>（跟 <code>main.py</code>、
 <code>config.json</code> 放一起），记事本直接打开：</p>
-<pre><code>2026-12-04 10:39:40  [info] 延迟结束，现在开始动手
-2026-12-04 10:39:47  [info] Mad5：画面自检 —— 输入桌面=Default（已解锁） · 相机A … 有画面
+<pre><code>2026-12-04 10:39:47  [info] Mad5：画面自检 —— 输入桌面=Default（已解锁） · 相机A … 有画面
 2026-12-04 10:40:07  [info] Mad5：起步在 (94, 32)，Y=32 → 第 1 层；记下来…
 2026-12-04 10:40:08  [ok]   Mad5：挂机已停止（按钮变成「开始」）</code></pre>
 <ul>
